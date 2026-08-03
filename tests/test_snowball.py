@@ -143,6 +143,45 @@ def test_retrieval_rows_carry_api_total(tmp_path):
     assert rows["snowball:forward"].api_total == 1
 
 
+def test_fetch_aborts_gracefully_on_quota_429(tmp_path):
+    """A daily-cap 429 mid-fetch stops the snowball and returns partial results.
+
+    OpenAlex's daily quota can be exhausted mid-run; the metadata batch fetch
+    then 429s after its retries. That must degrade to the candidates gathered
+    from earlier seeds (with a warning), never crash the whole pipeline.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        flt = request.url.params.get("filter", "")
+        if "/doi:10.1/a" in path:
+            return httpx.Response(200, json=_work("W1", "Seed A", refs=["W2"]))
+        if "/doi:10.1/b" in path:
+            return httpx.Response(200, json=_work("W9", "Seed B", refs=["W8"]))
+        if flt == "openalex_id:W2":  # seed A's refs resolve fine
+            return httpx.Response(
+                200,
+                json={
+                    "meta": {"count": 1},
+                    "results": [{"title": "Ref A", "doi": "https://doi.org/10.1/ra"}],
+                },
+            )
+        if flt == "openalex_id:W8":  # seed B's batch hits the daily cap
+            return httpx.Response(429, headers={"Retry-After": "60000"}, json={})
+        return httpx.Response(404, json={})
+
+    # max_retries=1 so the 429 raises immediately without backoff sleeps.
+    client = HttpClient(
+        cache_dir=tmp_path, transport=httpx.MockTransport(handler), max_retries=1
+    )
+    sb = OpenAlexSnowball(client)
+    seeds = [Record(title="Seed A", doi="10.1/a"), Record(title="Seed B", doi="10.1/b")]
+    result = sb.fetch(seeds, SnowballConfig(enabled=True, direction="backward"))
+    # Seed A's candidate survives; the 429 aborts the loop instead of crashing.
+    assert [r.title for r in result.candidates] == ["Ref A"]
+    assert result.backward == 1
+
+
 def test_snowball_stage_dedups_and_screens(tmp_path):
     from surveyer.config import (
         FilterConfig,

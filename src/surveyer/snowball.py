@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+import httpx
 import msgspec
 import structlog
 
@@ -92,22 +93,36 @@ class OpenAlexSnowball:
             if work is None:
                 continue
             resolved += 1
-            if want_back:
-                ref_ids = [_bare_id(u) for u in work.get("referenced_works", [])]
-                ref_ids = [r for r in ref_ids if r]
-                backward_total += len(ref_ids)
-                recs = self._works_by_ids(ref_ids[: cfg.max_results_per_seed])
-                _tag(recs, "snowball:backward")
-                backward += len(recs)
-                candidates.extend(recs)
-            if want_fwd:
-                wid = _bare_id(work.get("id"))
-                if wid:
-                    recs, citing_total = self._citing(wid, cfg.max_results_per_seed)
-                    forward_total += citing_total
-                    _tag(recs, "snowball:forward")
-                    forward += len(recs)
+            try:
+                if want_back:
+                    ref_ids = [_bare_id(u) for u in work.get("referenced_works", [])]
+                    ref_ids = [r for r in ref_ids if r]
+                    backward_total += len(ref_ids)
+                    recs = self._works_by_ids(ref_ids[: cfg.max_results_per_seed])
+                    _tag(recs, "snowball:backward")
+                    backward += len(recs)
                     candidates.extend(recs)
+                if want_fwd:
+                    wid = _bare_id(work.get("id"))
+                    if wid:
+                        recs, citing_total = self._citing(wid, cfg.max_results_per_seed)
+                        forward_total += citing_total
+                        _tag(recs, "snowball:forward")
+                        forward += len(recs)
+                        candidates.extend(recs)
+            except (httpx.HTTPStatusError, RuntimeError) as exc:
+                # An HTTP failure here (typically OpenAlex's daily-quota 429 after
+                # retries are exhausted) means every further call would also fail.
+                # Stop citation-chasing and keep the candidates gathered so far
+                # rather than crashing the whole pipeline with no output written.
+                log.warning(
+                    "snowball.aborted",
+                    reason="http error during citation fetch (likely OpenAlex quota)",
+                    error=str(exc),
+                    seeds_processed=resolved,
+                    candidates=len(candidates),
+                )
+                break
 
         log.info(
             "snowball.fetched",
