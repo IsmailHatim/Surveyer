@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
 import structlog
 
 
 @contextmanager
-def forward_logs(callback: Callable[[str], None]) -> Iterator[None]:
+def forward_logs(callback: Callable[[str], None]) -> Generator[None, None, None]:
     """Route every structlog event to callback as a formatted line."""
     previous = structlog.get_config()
 
