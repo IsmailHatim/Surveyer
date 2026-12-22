@@ -1,9 +1,10 @@
 name: Publish to PyPI
 
-# Runs when a GitHub Release is published. Uses PyPI trusted publishing: no token.
+# Manual only: Actions > Publish to PyPI > Run workflow, and pick the version tag.
+# Needs a trusted publisher set up on PyPI first (workflow publish.yml, environment
+# pypi), so no token is stored here.
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
 
 jobs:
   publish:
