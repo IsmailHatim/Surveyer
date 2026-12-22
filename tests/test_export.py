@@ -372,6 +372,8 @@ def test_export_xlsx_has_retrieval_sheet(tmp_path):
         "retrieved",
         "api_total",
         "truncated",
+        "outside_years",
+        "error",
     ]
     first = [c.value for c in wb["retrieval"][2]]
     assert first[0] == "openalex"

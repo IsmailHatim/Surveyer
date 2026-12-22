@@ -64,7 +64,7 @@ class FakeResolver:
     def __init__(self):
         self.called_with = None
 
-    def resolve_all(self, records):
+    def resolve_all(self, records, *, seed_keys=None):
         self.called_with = records
         for r in records:
             r.bibtex = f"@misc{{{r.title}}}"
@@ -233,7 +233,7 @@ def test_extend_pipeline_never_rescores_baseline(tmp_path):
 
         def score(self, survey_abstract, record, *, concepts=None):
             self.seen.append(record.title)
-            return (0.9, "ok")
+            return (0.9, "ok", {})
 
     baseline = tmp_path / "v1.xlsx"
     export_xlsx(
@@ -547,3 +547,79 @@ def test_seed_collapses_fetched_duplicate(tmp_path):
     # The fetched copy is collapsed into the seed; the paper appears exactly once.
     assert [r.doi for r in result.kept].count("10.9/seed") == 1
     assert result.ledger.seed.collapsed_fetched == 1
+
+
+def test_import_files_join_the_fetched_records(tmp_path):
+    """A .ris export is year-filtered, deduplicated and counted as its own source."""
+    from surveyer.config import ImportConfig
+
+    ris = tmp_path / "scopus.ris"
+    ris.write_text(
+        "TY  - JOUR\nTI  - Imported security paper\nPY  - 2021\nDO  - 10.1234/i\nER  - \n"
+        "TY  - JOUR\nTI  - Ancient security paper\nPY  - 1980\nER  - \n"
+    )
+    cfg = _cfg(tmp_path / "out")
+    cfg.search.year_min = 2000
+    cfg.filter.llm.enabled = False
+    cfg.imports = ImportConfig(files=[str(ris)])
+    result = run_pipeline(cfg, registry={}, resolve_bibtex=False)
+    assert [r.title for r in result.kept] == ["Imported security paper"]
+    assert result.kept[0].sources == ["scopus.ris"]
+    counts = {s.source: s.count for s in result.ledger.identified}
+    assert counts == {"scopus.ris": 1}
+    assert "TI  - Imported security paper" in (
+        tmp_path / "out" / "references.ris"
+    ).read_text()
+
+
+def test_kept_papers_are_exported_most_relevant_first(tmp_path):
+    class Src:
+        name = "fake"
+
+        def search(self, terms, *, max_results):
+            return SearchResult(
+                records=[
+                    Record(title=f"security {w}", abstract=s)
+                    for w, s in (("alpha", "0.6"), ("beta", "0.9"), ("gamma", "0.7"))
+                ]
+            )
+
+    class S:
+        def score(self, survey_abstract, record, *, concepts=None):
+            return float(record.abstract), "r", {}
+
+    result = run_pipeline(
+        _cfg(tmp_path), registry={"fake": Src()}, scorer=S(), resolve_bibtex=False
+    )
+    assert [r.llm_score for r in result.kept] == [0.9, 0.7, 0.6]
+
+
+def test_stopping_rule_ledger_and_prisma_balance(tmp_path):
+    from surveyer.prisma.model import build_model
+
+    class Src:
+        name = "fake"
+
+        def search(self, terms, *, max_results):
+            words = [f"w{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(100)]
+            return SearchResult(
+                records=[Record(title=f"{w} {w[::-1]} security {w * 3}") for w in words]
+            )
+
+    class S:
+        def score(self, survey_abstract, record, *, concepts=None):
+            return 0.1, "r", {}
+
+    cfg = _cfg(tmp_path)
+    cfg.filter.llm.stop_after = 10
+    result = run_pipeline(
+        cfg, registry={"fake": Src()}, scorer=S(), resolve_bibtex=False
+    )
+    led = result.ledger
+    assert led.not_screened > 0
+    assert led.excluded_keyword + led.excluded_llm + led.not_screened == (
+        led.after_dedup()
+    )
+    rows = {r.id: r for r in build_model(led, cfg.search, llm_model="m").rows}
+    assert rows["ranked"].exclusion.count == led.not_screened
+    assert rows["assessed"].count - rows["assessed"].exclusion.count == led.included

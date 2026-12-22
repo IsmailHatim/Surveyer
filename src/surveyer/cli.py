@@ -213,5 +213,83 @@ def snowball(
     )
 
 
+def _describe(m) -> str:
+    """One line of metrics for the evaluate command."""
+    lo, hi = m.recall_interval()
+    return (
+        f"recall {m.recall:.0%} (95% CI {lo:.0%}-{hi:.0%}), "
+        f"precision {m.precision:.0%}, workload saved {m.workload_saved:.0%}"
+    )
+
+
+@app.command()
+def sample(
+    config: str = typer.Option(..., "--config", "-c", help="Path to survey.toml"),
+    n: int = typer.Option(200, "--n", "-n", min=1, help="How many papers to label."),
+    seed: int = typer.Option(0, "--seed", help="Random seed."),
+    out: str | None = typer.Option(
+        None, "--out", "-o", help="Default: <output_dir>/labels.xlsx"
+    ),
+) -> None:
+    """Draw a random sample of LLM-screened papers to label by hand."""
+    from surveyer.evaluate import load_screened, write_sample
+
+    cfg = load_config(config)
+    out_dir = Path(cfg.project.output_dir)
+    path = Path(out) if out else out_dir / "labels.xlsx"
+    try:
+        size = write_sample(load_screened(out_dir), path, n=n, seed=seed)
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"Wrote {size} papers to {path}. Fill the label column with 1 (relevant) "
+        "or 0, then run surveyer evaluate."
+    )
+
+
+@app.command()
+def evaluate(
+    config: str = typer.Option(..., "--config", "-c", help="Path to survey.toml"),
+    labels: str | None = typer.Option(
+        None, "--labels", "-l", help="Default: <output_dir>/labels.xlsx"
+    ),
+    target_recall: float = typer.Option(
+        0.95, "--target-recall", min=0.0, max=1.0, help="Recall to aim for."
+    ),
+) -> None:
+    """Measure the LLM filter on your labels and suggest a threshold."""
+    from surveyer import evaluate as ev
+
+    cfg = load_config(config)
+    out_dir = Path(cfg.project.output_dir)
+    try:
+        result = ev.evaluate(
+            ev.load_screened(out_dir),
+            ev.load_labels(labels or out_dir / "labels.xlsx"),
+            target_recall=target_recall,
+        )
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"{result.n_labeled} labeled papers, {result.n_relevant} relevant.")
+    if result.n_unmatched:
+        typer.echo(f"Ignored {result.n_unmatched} labels not found in this run.")
+    typer.echo(f"This run: {_describe(result.current)}")
+    if result.suggested is not None:
+        typer.echo(
+            f"Suggested threshold {result.threshold:g}: {_describe(result.suggested)}"
+        )
+        typer.echo("(chosen on these same labels, so slightly optimistic)")
+    elif result.n_relevant:
+        typer.echo(f"No threshold reaches {target_recall:.0%} recall.")
+    if result.n_relevant < ev.MIN_POSITIVES:
+        typer.echo(
+            f"Warning: only {result.n_relevant} relevant papers labeled; aim for "
+            f"{ev.MIN_POSITIVES}+ before trusting these numbers.",
+            err=True,
+        )
+
+
 if __name__ == "__main__":
     app()

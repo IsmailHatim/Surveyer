@@ -11,6 +11,7 @@ import polars as pl
 import xlsxwriter
 from openpyxl import load_workbook
 
+from surveyer.bibio import to_ris
 from surveyer.dedup import normalize_title
 from surveyer.models import Ledger, Record
 
@@ -42,6 +43,7 @@ _SCHEMA: SchemaDict = {
     "bibtex": pl.Utf8,
     "bibtex_source": pl.Utf8,
     "status": pl.Utf8,
+    "seed_links": pl.Int64,
 }
 
 _COLUMNS = list(_SCHEMA)
@@ -75,6 +77,7 @@ _COLUMN_WIDTHS: ColumnWidthsDefinition = {
     "bibtex": 360,
     "bibtex_source": 90,
     "status": 90,
+    "seed_links": 75,
 }
 
 # Yellow (low) to green (high) colour scale over the 0..1 llm_score.
@@ -130,6 +133,7 @@ def _record_row(r: Record, concept_names: list[str] | None = None) -> dict:
         "bibtex": r.bibtex,
         "bibtex_source": r.bibtex_source,
         "status": r.screening_status,
+        "seed_links": r.seed_links,
     }
     for name in concept_names or []:
         row[concept_column(name)] = r.concept_verdicts.get(name)
@@ -162,6 +166,8 @@ def _retrieval_frame(ledger: Ledger) -> pl.DataFrame:
         "retrieved": pl.Int64,
         "api_total": pl.Int64,
         "truncated": pl.Boolean,
+        "outside_years": pl.Int64,
+        "error": pl.Utf8,
     }
     rows = [
         {
@@ -171,6 +177,8 @@ def _retrieval_frame(ledger: Ledger) -> pl.DataFrame:
             "retrieved": qr.retrieved,
             "api_total": qr.api_total,
             "truncated": qr.api_total is not None and qr.retrieved < qr.api_total,
+            "outside_years": qr.outside_years,
+            "error": qr.error,
         }
         for qr in ledger.retrieval
         + (ledger.snowball.retrieval if ledger.snowball is not None else [])
@@ -188,6 +196,8 @@ def _summary_frame(ledger: Ledger) -> pl.DataFrame:
         ("borderline", ledger.borderline),
         ("included", ledger.included),
     ]
+    if ledger.not_screened:
+        stages.append(("not_screened", ledger.not_screened))
     if ledger.snowball is not None:
         sb = ledger.snowball
         stages += [
@@ -197,6 +207,8 @@ def _summary_frame(ledger: Ledger) -> pl.DataFrame:
             ("snowball_excluded_llm", sb.excluded_llm),
             ("snowball_included", sb.included),
         ]
+        if sb.not_screened:
+            stages.append(("snowball_not_screened", sb.not_screened))
     if (
         ledger.previously_included
         or ledger.already_screened
@@ -219,6 +231,11 @@ def export_bibtex(kept: list[Record], out_dir: str | Path) -> None:
     entries = [r.bibtex for r in kept if r.bibtex]
     text = "\n\n".join(entries)
     (out_dir / "references.bib").write_text(text + "\n" if text else "")
+
+
+def export_ris(kept: list[Record], out_dir: str | Path) -> None:
+    """Write kept records to references.ris in out_dir (Zotero, ASReview, ...)."""
+    (Path(out_dir) / "references.ris").write_text(to_ris(kept), encoding="utf-8")
 
 
 def export_xlsx(
@@ -303,6 +320,7 @@ def export_results(
     else:
         raise ValueError(f"Unknown export format: {fmt!r}")
     export_bibtex(kept, out_dir)
+    export_ris(kept, out_dir)
 
 
 def _append_records(
@@ -429,3 +447,4 @@ def export_extended(
         concept_names,
     )
     export_bibtex(all_kept, out_dir)
+    export_ris(all_kept, out_dir)

@@ -519,6 +519,8 @@ class DashboardScreen(Screen):
         if not fetch_only:
             rows.append(("excluded by keyword", led.excluded_keyword))
             rows.append(("excluded by LLM", led.excluded_llm))
+            if led.not_screened:
+                rows.append(("not screened (stopped)", led.not_screened))
             if led.previously_included:
                 rows.append(("carried over", led.previously_included))
                 rows.append(("included (new)", led.included))

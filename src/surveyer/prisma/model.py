@@ -108,6 +108,23 @@ def _build_completeness(ledger: Ledger) -> list[SourceCompleteness]:
     return out
 
 
+def _stopping_row(row_id: str, reached: int, not_screened: int) -> list[Row]:
+    """A box for papers the stopping rule left unscored; empty when none were."""
+    if not not_screened:
+        return []
+    return [
+        Row(
+            id=row_id,
+            swimlane="screening",
+            title="Records ranked by predicted relevance",
+            count=reached,
+            exclusion=ExclusionBox(
+                label="Not screened (stopping rule)", count=not_screened
+            ),
+        )
+    ]
+
+
 def _build_snowball_rows(snow, *, llm_model: str | None) -> list[Row]:
     """Build the citation-searching arm: identified -> dedup -> screened -> included."""
     after_dedup = snow.identified - snow.duplicates_removed
@@ -144,6 +161,8 @@ def _build_snowball_rows(snow, *, llm_model: str | None) -> list[Row]:
         ),
     ]
     if llm_model is not None:
+        rows += _stopping_row("snow_ranked", assessed, snow.not_screened)
+        assessed -= snow.not_screened
         rows.append(
             Row(
                 id="snow_assessed",
@@ -253,6 +272,8 @@ def build_model(
         ),
     ]
     if llm_model is not None:
+        rows += _stopping_row("ranked", assessed, ledger.not_screened)
+        assessed -= ledger.not_screened
         rows.append(
             Row(
                 id="assessed",

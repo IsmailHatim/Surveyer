@@ -9,15 +9,22 @@ from typing import TYPE_CHECKING
 import msgspec
 import structlog
 
+from surveyer.bibio import load_import
 from surveyer.cancel import check_cancelled
 from surveyer.config import SurveyConfig
 from surveyer.dedup import deduplicate
 from surveyer.export import export_extended, export_results
 from surveyer.extend import Baseline, load_baseline, split_already_screened
 from surveyer.filtering.keyword import apply_keyword_filter
-from surveyer.filtering.llm import Scorer, apply_llm_filter, build_scorer
+from surveyer.filtering.llm import (
+    Scorer,
+    apply_llm_filter,
+    build_scorer,
+    count_unscreened,
+)
 from surveyer.ledger import save_ledger
 from surveyer.models import Ledger, Record, SourceCount
+from surveyer.prioritize import rank_records
 from surveyer.prisma import render_prisma
 from surveyer.seeds import SeedResolver, build_seed_resolver
 from surveyer.snowball import OpenAlexSnowball, build_openalex_client, snowball_stage
@@ -85,6 +92,23 @@ def run_pipeline(
     ledger.failed_sources = fetch.failed
     records = fetch.records
 
+    # 1bis. Merge database exports ([import]), under the same year limits.
+    for name in cfg.imports.files if cfg.imports is not None else []:
+        label = Path(name).name
+        loaded = load_import(name)
+        imported = [r for r in loaded if cfg.search.in_year_range(r.year)]
+        for r in imported:
+            r.sources = [label]
+            r.query_labels = ["import"]
+        records.extend(imported)
+        ledger.identified.append(SourceCount(source=label, count=len(imported)))
+        log.info(
+            "import.loaded",
+            file=name,
+            records=len(imported),
+            outside_years=len(loaded) - len(imported),
+        )
+
     # 2. Deduplicate
     deduped, removed = deduplicate(records, title_threshold=cfg.dedup.title_threshold)
     ledger.duplicates_removed = removed
@@ -93,7 +117,9 @@ def run_pipeline(
 
     # 2bis. Drop records already screened in the baseline workbook.
     if baseline is not None:
-        deduped, n_screened = split_already_screened(deduped, baseline)
+        deduped, n_screened = split_already_screened(
+            deduped, baseline, title_threshold=cfg.dedup.title_threshold
+        )
         ledger.already_screened = n_screened
         ledger.previously_included = len(baseline.included)
 
@@ -107,10 +133,14 @@ def run_pipeline(
             seed_records, title_threshold=cfg.dedup.title_threshold
         )
         if baseline is not None:
-            seed_records, _ = split_already_screened(seed_records, baseline)
+            seed_records, _ = split_already_screened(
+                seed_records, baseline, title_threshold=cfg.dedup.title_threshold
+            )
         if seed_records:
             deduped, collapsed = split_already_screened(
-                deduped, Baseline(included=seed_records, excluded=[])
+                deduped,
+                Baseline(included=seed_records, excluded=[]),
+                title_threshold=cfg.dedup.title_threshold,
             )
             seed_ledger.collapsed_fetched = collapsed
         seed_ledger.pinned = len(seed_records)
@@ -150,7 +180,8 @@ def run_pipeline(
         )
     else:
         after_llm, excluded_llm, borderline = after_kw, 0, 0
-    ledger.excluded_llm = excluded_llm
+    ledger.not_screened = count_unscreened(after_kw)
+    ledger.excluded_llm = excluded_llm - ledger.not_screened
     ledger.borderline = borderline
     kept_llm_ids = {id(r) for r in after_llm}
     dropped.extend(r for r in after_kw if id(r) not in kept_llm_ids)
@@ -184,6 +215,11 @@ def run_pipeline(
         new_includes = after_llm + seed_records + snow_kept
         log.info("snowball.done", included=snow_ledger.included)
 
+    # Most promising first, so manual screening starts with the likely papers.
+    abstract, concepts = cfg.filter.llm.survey_abstract, cfg.filter.concepts
+    new_includes = rank_records(new_includes, abstract, concepts)
+    dropped = rank_records(dropped, abstract, concepts)
+
     # 4bis Resolve BibTeX for kept records (DBLP key -> DOI -> local fallback).
     if resolve_bibtex:
         if resolver is None:
@@ -193,9 +229,12 @@ def run_pipeline(
         if baseline is None:
             resolver.resolve_all(new_includes)
         else:
-            # Baseline rows keep their bibtex.
+            # Baseline rows keep their bibtex, and with it their citation keys.
+            from surveyer.bibtex import extract_bibtex_keys
+
             resolver.resolve_all(
-                new_includes + [r for r in baseline.included if not r.bibtex]
+                new_includes + [r for r in baseline.included if not r.bibtex],
+                seed_keys=extract_bibtex_keys(baseline.included),
             )
 
     if baseline is not None:
