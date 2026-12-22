@@ -1,0 +1,57 @@
+[project]
+name = "fedml-retrieval"
+output_dir = "runs/federated-learning-survey-screened"
+export_format = "csv"
+[search]
+year_min = 2005
+year_max = 2019
+max_results_per_query = 150
+sources = ["openalex", "semantic_scholar", "dblp"]
+[[search.queries]]
+label = "fl_core"
+terms = "federated learning"
+[[search.queries]]
+label = "fl_concept"
+terms = "federated machine learning privacy preserving"
+[[search.queries]]
+label = "fl_hv"
+terms = "horizontal vertical federated learning"
+[[search.queries]]
+label = "fl_transfer"
+terms = "federated transfer learning"
+[[search.queries]]
+label = "fl_secure"
+terms = "secure aggregation differential privacy machine learning"
+[[search.queries]]
+label = "fl_comm"
+terms = "communication efficient distributed deep learning"
+[[search.queries]]
+label = "fl_ppml"
+terms = "privacy preserving machine learning"
+[dedup]
+title_threshold = 90
+[filter]
+concept_mode = "all"
+[filter.concepts]
+federated = ["federated learning", "federated", "collaborative learning", "distributed learning"]
+privacy = ["privacy", "differential privacy", "secure aggregation", "encryption", "secure"]
+[filter.llm]
+enabled = true
+provider = "openai"
+model = "gpt-4o-mini"
+threshold = 0.6
+review_margin = 0.1
+survey_abstract = """
+We survey federated machine learning: training models across multiple parties
+holding decentralized, private data without exchanging the raw data. We cover
+horizontal, vertical, and federated transfer learning; privacy/security
+mechanisms (secure aggregation, differential privacy, homomorphic encryption);
+communication-efficient optimization; and applications. Out of scope:
+distributed training purely for speed with no privacy constraint.
+"""
+[seed]
+ids = ["arXiv:1602.05629","arXiv:1610.05492","arXiv:1610.02527","10.1145/3133956.3133982","10.1145/2810103.2813687","10.1145/2976749.2978318","arXiv:1710.06963","arXiv:1705.10467","arXiv:1712.07557","arXiv:1811.03604"]
+[snowball]
+enabled = false
+direction = "backward"
+max_results_per_seed = 15

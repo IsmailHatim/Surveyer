@@ -1,0 +1,72 @@
+doi,title
+10.1109/tkde.2009.191,A Survey on Transfer Learning
+10.1038/nature16961,Mastering the game of Go with deep neural networks and tree search
+10.1142/s0218488502001648,k-ANONYMITY: A MODEL FOR PROTECTING PRIVACY
+10.1145/2976749.2978318,Deep Learning with Differential Privacy
+10.1145/28395.28420,How to play ANY mental game
+10.1145/3133956.3133982,Practical Secure Aggregation for Privacy-Preserving Machine Learning
+10.1007/978-3-540-79228-4_1,Differential Privacy: A Survey of Results
+10.1145/335191.335438,Privacy-preserving data mining
+10.1109/sfcs.1982.88,Protocols for secure computations
+10.1145/2810103.2813687,Privacy-Preserving Deep Learning
+10.1109/sp.2017.12,SecureML: A System for Scalable Privacy-Preserving Machine Learning
+,ON DATA BANKS AND PRIVACY HOMOMORPHISMS
+,CryptoNets: applying neural networks to encrypted data with high throughput and accuracy
+10.1145/3214303,A Survey on Homomorphic Encryption Schemes
+10.1145/775047.775142,Privacy preserving association rule mining in vertically partitioned data
+10.1145/3133956.3134056,Oblivious Neural Network Predictions via MiniONN Transformations
+10.1007/978-3-540-88313-5_13,Sharemind: A Framework for Fast Privacy-Preserving Computations
+10.1145/956750.956776,Privacy-preserving <i>k</i> -means clustering over vertically partitioned data
+10.1184/r1/6475898,More Effective Distributed ML via a Stale Synchronous Parallel Parameter Server
+10.1109/globalsip.2013.6736861,Stochastic gradient descent with differentially private updates
+,Privacy-preserving logistic regression
+10.1109/sp.2013.30,Privacy-Preserving Ridge Regression on Hundreds of Millions of Records
+10.1145/2976749.2978331,High-Throughput Semi-Honest Secure Three-Party Computation with an Honest Majority
+10.1137/1.9781611972740.21,Privacy-Preserving Multivariate Statistical Analysis: Linear Regression and Classification
+,Building decision tree classifier on private data
+10.1109/acsac.2001.991526,Privacy-preserving cooperative statistical analysis
+10.1109/tc.2015.2470255,Privacy Preserving Deep Computation Model on Cloud for Big Data Feature Learning
+10.1137/1.9781611972740.59,Privacy Preserving Naïve Bayes Classifier for Vertically Partitioned Data
+10.1109/tpds.2013.18,Privacy Preserving Back-Propagation Neural Network Learning Made Practical with Cloud Computing
+10.1145/1141277.1141415,Privacy-preserving SVM using nonlinear kernels on horizontally partitioned data
+10.1145/1247480.1247553,Privacy preserving schema and data matching
+10.1145/2857705.2857731,Scalable and Secure Logistic Regression via Homomorphic Encryption
+10.1145/1014052.1014139,Privacy preserving regression modelling via distributed computation
+,Privacy-Preserving Analysis of Vertically Partitioned Data Using Secure Matrix Products
+,Secure multiple linear regression based on homomorphic encryption
+10.1145/2810103.2813705,Fast and Secure Three-party Computation
+10.1007/978-3-319-70972-7_27,Secure Multiparty Computation from SGX
+,Learning Differentially Private Language Models Without Losing Accuracy
+10.1007/11535706_11,Privacy-Preserving Decision Trees over Vertically Partitioned Data
+10.1145/1281192.1281275,Privacy-preservation for gradient descent methods
+10.1007/978-3-540-25952-7_6,Privacy-Preserving Inter-database Operations
+10.2200/s00788ed1v01y201707aim035,Game Theory for Data Science: Eliciting Truthful Information
+10.48550/arxiv.1610.05492,Federated Learning: Strategies for Improving Communication Efficiency
+10.48550/arxiv.1610.02527,Federated Optimization: Distributed Machine Learning for On-Device Intelligence
+,Federated Learning of Deep Networks using Model Averaging
+10.48550/arxiv.1712.01887,Deep Gradient Compression: Reducing the Communication Bandwidth for Distributed Training
+10.48550/arxiv.1711.10677,Private federated learning on vertically partitioned data via entity resolution and additively homomorphic encryption
+10.48550/arxiv.1711.05189,CryptoDL: Deep Neural Networks over Encrypted Data
+,Privacy-Preserving Classification on Deep Neural Network.
+10.1109/tifs.2017.2787987,Privacy-Preserving Deep Learning via Additively Homomorphic Encryption
+10.1145/3243734.3243760,ABY <sup>3</sup>
+10.1007/978-3-319-96878-0_17,Fast Homomorphic Evaluation of Deep Discretized Neural Networks
+10.2196/medinform.8805,Secure Logistic Regression Based on Homomorphic Encryption: Design and Evaluation
+10.1109/infocom.2018.8486403,When Edge Meets Learning: Adaptive Control for Resource-Constrained Distributed Machine Learning
+10.1109/dac.2018.8465894,DeepSecure: Scalable Provably-Secure Deep Learning
+,On-Device Federated Learning via Blockchain and its Latency Analysis.
+,Inference Attacks Against Collaborative Learning.
+,Federated Meta-Learning for Recommendation
+,Federated Learning
+10.48550/arxiv.1806.00582,Federated Learning with Non-IID Data
+10.48550/arxiv.1807.00459,How To Backdoor Federated Learning
+10.48550/arxiv.1712.07557,Differentially Private Federated Learning: A Client Level Perspective
+10.48550/arxiv.1802.07876,Federated Meta-Learning with Fast Convergence and Efficient Communication
+10.48550/arxiv.1702.07464,Deep Models Under the GAN: Information Leakage from Collaborative Deep Learning
+,Secure Linear Regression on Vertically Partitioned Datasets.
+10.48550/arxiv.1804.05271,Adaptive Federated Learning in Resource Constrained Edge Computing Systems
+10.48550/arxiv.1803.04035,Entity Resolution and Federated Learning get a Federated Resolution
+10.57702/et25gr2o,Blind Justice: Fairness with Encrypted Sensitive Attributes
+10.48550/arxiv.1801.03239,Chameleon: A Hybrid Secure Computation Framework for Machine Learning Applications
+,Securing Distributed Machine Learning in High Dimensions
+,Privacy-Preserving Ridge Regression with only Linearly-Homomorphic Encryption.

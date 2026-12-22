@@ -1,0 +1,86 @@
+doi,title
+10.1109/cvpr.2009.5206848,ImageNet: A large-scale hierarchical image database
+10.4230/lipics.cosit.2022.18,AI-Assisted Pipeline for Dynamic Generation of Trustworthy Health Supplement Content at Scale
+10.18653/v1/n19-1423,
+,Advances in Neural Information Processing Systems 29
+10.18653/v1/w18-5446,GLUE: A Multi-Task Benchmark and Analysis Platform for Natural Language Understanding
+10.18653/v1/p19-1285,Transformer-XL: Attentive Language Models beyond a Fixed-Length Context
+10.1109/iccv.2019.00069,CCNet: Criss-Cross Attention for Semantic Segmentation
+10.18653/v1/n19-4009,"fairseq: A Fast, Extensible Toolkit for Sequence Modeling"
+10.1162/tacl_a_00276,Natural Questions: A Benchmark for Question Answering Research
+10.18653/v1/p19-1580,"Analyzing Multi-Head Self-Attention: Specialized Heads Do the Heavy Lifting, the Rest Can Be Pruned"
+10.1214/aoms/1177703591,A Relationship Between Arbitrary Positive Matrices and Doubly Stochastic Matrices
+10.1609/aaai.v34i05.6409,Q-BERT: Hessian Based Ultra Low Precision Quantization of BERT
+10.18653/v1/d19-1223,Adaptively Sparse Transformers
+10.1162/tacl_a_00353,Efficient Content-Based Sparse Attention with Routing Transformers
+10.18653/v1/p19-1145,Lightweight and Efficient Neural Natural Language Processing with Quaternion Networks
+10.18653/v1/2020.emnlp-main.617,MAD-X: An Adapter-Based Framework for Multi-Task Cross-Lingual Transfer
+10.48550/arxiv.1503.02531,Distilling the Knowledge in a Neural Network
+10.4230/tgdk.3.3.5,"DistilBERT, a distilled version of BERT: smaller, faster, cheaper and lighter"
+10.48550/arxiv.1909.11942,ALBERT: A Lite BERT for Self-supervised Learning of Language\n Representations
+10.48550/arxiv.1910.10683,Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer
+10.48550/arxiv.2005.14165,Language Models are Few-Shot Learners
+10.4230/lipics.itcs.2018.22,Convergence Results for Neural Networks via Electrodynamics
+10.48550/arxiv.1511.07289,Fast and Accurate Deep Network Learning by Exponential Linear Units (ELUs)
+10.48550/arxiv.2004.05150,Longformer: The Long-Document Transformer
+10.4230/lipics.ecrts.2023.7,Bootstrapping a Data-Set and Model for Question-Answering in Portuguese (Short Paper)
+10.48550/arxiv.1904.10509,Generating Long Sequences with Sparse Transformers
+10.48550/arxiv.1807.03819,Universal Transformers
+10.48550/arxiv.1912.12180,Axial Attention in Multidimensional Transformers
+10.48550/arxiv.1903.12136,Distilling Task-Specific Knowledge from BERT into Simple Neural Networks
+10.48550/arxiv.1706.03059,Depthwise Separable Convolutions for Neural Machine Translation
+10.48550/arxiv.2005.00743,Synthesizer: Rethinking Self-Attention in Transformer Models
+10.48550/arxiv.1901.11117,The Evolved Transformer
+10.48550/arxiv.1909.10351,TinyBERT: Distilling BERT for Natural Language Understanding
+10.48550/arxiv.1711.02132,Weighted Transformer Network for Machine Translation
+10.48550/arxiv.2004.07320,Training with Quantization Noise for Extreme Model Compression
+10.48550/arxiv.1902.02671,BERT and PALs: Projected Attention Layers for Efficient Adaptation in Multi-Task Learning
+10.48550/arxiv.2006.03236,Funnel-Transformer: Filtering out Sequential Redundancy for Efficient Language Processing
+10.48550/arxiv.1106.1925,Ranking via Sinkhorn Propagation
+10.48550/arxiv.2002.11296,Sparse Sinkhorn Attention
+10.48550/arxiv.1801.10198,Generating Wikipedia by Summarizing Long Sequences
+10.48550/arxiv.1907.01470,Augmenting Self-attention with Persistent Memory
+10.48550/arxiv.2005.14187,HAT: Hardware-Aware Transformers for Efficient Natural Language Processing
+10.48550/arxiv.1906.04393,Lightweight and Efficient Neural Natural Language Processing with Quaternion Networks
+10.48550/arxiv.1911.02972,Blockwise Self-Attention for Long Document Understanding
+,Training with Quantization Noise for Extreme Fixed-Point Compression
+10.1109/iccv48922.2021.00986,Swin Transformer: Hierarchical Vision Transformer using Shifted Windows
+10.1016/s0898-1221(96)90463-0,Advances in neural information processing systems 7
+10.18653/v1/2020.findings-emnlp.372,TinyBERT: Distilling BERT for Natural Language Understanding
+10.1609/aaai.v35i16.17664,Nyströmformer: A Nyström-based Algorithm for Approximating Self-Attention
+10.18653/v1/2020.emnlp-main.19,ETC: Encoding Long and Structured Inputs in Transformers
+10.18653/v1/2020.acl-main.686,HAT: Hardware-Aware Transformers for Efficient Natural Language Processing
+10.18653/v1/2020.findings-emnlp.232,Blockwise Self-Attention for Long Document Understanding
+10.18653/v1/2021.acl-long.335,Are Pretrained Convolutions Better than Pretrained Transformers?
+,Sparse Sinkhorn Attention
+10.18653/v1/2021.emnlp-main.406,Consistent Accelerated Inference via Confident Adaptive Transformers
+10.48550/arxiv.1910.10683,Exploring the Limits of Transfer Learning with a Unified Text-to-Text\n Transformer
+10.48550/arxiv.2204.02311,PaLM: Scaling Language Modeling with Pathways
+10.48550/arxiv.2006.04768,Conv-Linformer: Boosting Linformer's Performance with Convolution in Small-Scale Settings
+10.48550/arxiv.2101.03961,Switch Transformers: Scaling to Trillion Parameter Models with Simple\n and Efficient Sparsity
+10.48550/arxiv.2111.00396,Efficiently Modeling Long Sequences with Structured State Spaces
+10.48550/arxiv.2101.03961,Switch Transformers: Scaling to Trillion Parameter Models with Simple and Efficient Sparsity
+10.48550/arxiv.2006.16668,GShard: Scaling Giant Models with Conditional Computation and Automatic Sharding
+10.48550/arxiv.2006.16236,Transformers are RNNs: Fast Autoregressive Transformers with Linear\n Attention
+10.48550/arxiv.2006.16236,Transformers are RNNs: Fast Autoregressive Transformers with Linear Attention
+10.48550/arxiv.2007.14062,Big Bird: Transformers for Longer Sequences
+,Perceiver IO: A General Architecture for Structured Inputs & Outputs
+10.48550/arxiv.2011.04006,Long Range Arena: A Benchmark for Efficient Transformers
+10.48550/arxiv.2103.02143,Random Feature Attention
+10.48550/arxiv.2106.12672,Charformer: Fast Character Transformers via Gradient-based Subword Tokenization
+10.48550/arxiv.2202.06991,Transformer Memory as a Differentiable Search Index
+10.48550/arxiv.2103.16716,"BASE Layers: Simplifying Training of Large, Sparse Models"
+10.48550/arxiv.2107.02192,Long-Short Transformer: Efficient Transformers for Language and Vision
+10.48550/arxiv.2106.04426,Hash Layers For Large Sparse Models
+10.48550/arxiv.2006.03555,Masked Language Modeling for Proteins via Linearly Scalable Long-Context\n Transformers
+10.48550/arxiv.2105.03322,Are Pre-trained Convolutions Better than Pre-trained Transformers?
+10.48550/arxiv.2006.03555,Masked Language Modeling for Proteins via Linearly Scalable Long-Context Transformers
+10.48550/arxiv.2006.04862,$O(n)$ Connections are Expressive Enough: Universal Approximability of\n Sparse Transformers
+10.48550/arxiv.2105.04371,Poolingformer: Long Document Modeling with Pooling Attention
+10.48550/arxiv.2009.06097,Cluster-Former: Clustering-based Sparse Transformer for Long-Range Dependency Encoding
+10.48550/arxiv.2105.03824,FNet: Mixing Tokens with Fourier Transforms
+10.48550/arxiv.2006.04862,$O(n)$ Connections are Expressive Enough: Universal Approximability of Sparse Transformers
+10.48550/arxiv.2007.05891,HyperGrid: Efficient Multi-Task Transformers with Grid-wise Decomposable Hyper Projections
+10.4230/lipics.giscience.2023.43,"Aion Framework: Dimensional Emergence of AI Consciousness, Observer-Induced Collapse, and Cosmological Portal Dynamics"
+,Advances in Neural Information Processing Systems 32 (NeurIPS 2019)
+10.48550/arxiv.1902.02671,BERT and PALs: Projected Attention Layers for Efficient Adaptation in\n Multi-Task Learning

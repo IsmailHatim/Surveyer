@@ -1,0 +1,50 @@
+# Worked example: reproducing "Recent Advances of Deep Learning in
+# Bioinformatics and Computational Biology" (OpenAlex W2922701384, 2019).
+# LLM screening OFF: the headline is RETRIEVAL recall (search + snowball),
+# measured over the full candidate pool (papers.csv + excluded.csv). A free
+# OPENALEX_API_KEY is recommended.
+[project]
+name = "dl-bioinformatics-survey"
+output_dir = "runs/dl-bioinformatics-survey"
+export_format = "csv"
+[search]
+year_min = 2008
+year_max = 2019
+max_results_per_query = 150
+sources = ["openalex", "semantic_scholar", "pubmed"]
+[[search.queries]]
+label = "dl_bioinfo"
+terms = "deep learning bioinformatics computational biology"
+[[search.queries]]
+label = "dl_omics"
+terms = "deep learning genomics omics"
+[[search.queries]]
+label = "cnn_seq"
+terms = "convolutional neural network DNA sequence"
+[[search.queries]]
+label = "dl_protein"
+terms = "deep learning protein structure"
+[[search.queries]]
+label = "dl_drug"
+terms = "deep learning drug discovery"
+[[search.queries]]
+label = "dl_express"
+terms = "deep learning gene expression prediction"
+[dedup]
+title_threshold = 90
+[filter]
+concept_mode = "all"
+[filter.concepts]
+deep = ["deep learning", "neural network", "convolutional", "recurrent neural", "deep neural", "autoencoder"]
+bio = ["genomics", "bioinformatics", "protein", "gene", "biological", "biomedical", "molecular", "dna", "rna"]
+[filter.keyword]
+# The survey being reproduced: never kept, so its reference list can't leak.
+exclude_papers = ["10.3389/fgene.2019.00214", "Recent Advances of Deep Learning in Bioinformatics and Computational Biology"]
+[filter.llm]
+enabled = false
+[seed]
+ids = ["10.1038/nature14539","10.1145/3065386","10.1038/nbt.3300","10.1038/nmeth.3547","10.15252/msb.20156651","10.1162/neco.1997.9.8.1735","10.1126/science.1254806"]
+[snowball]
+enabled = true
+direction = "backward"
+max_results_per_seed = 10000 # every reference

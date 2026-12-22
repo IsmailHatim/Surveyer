@@ -10,6 +10,7 @@ export_format = "xlsx" # or "csv"
 year_min = 2018
 year_max = 2026
 max_results_per_query = 200
+semantic_scholar_mode = "auto" # "relevance" (max 1000/query), "bulk" (boolean, no limit), "auto" = bulk above 1000
 sources = ["openalex", "semantic_scholar"] # Add "google_scholar" to enable Scholar (pip install surveyer[scholar]).
 
 [[search.queries]]
@@ -38,6 +39,7 @@ privacy   = ["differential privacy", "privacy preserving"]
 
 [filter.keyword]
 exclude = ["survey", "review", "tutorial"]
+# exclude_papers = ["10.1145/3298981"] # DOIs or exact titles never to keep, e.g. a survey you are reproducing
 
 [filter.llm]
 enabled = false
@@ -47,6 +49,9 @@ model = "gpt-4o-mini"
 #   host = "http://localhost:11434"   # or a networked Ollama server on your LAN
 threshold = 0.6
 review_margin = 0.1 # scores in [threshold - margin, threshold) are kept and flagged "borderline" for manual review (0 = off)
+workers = 4 # papers scored concurrently
+stop_after = 0 # stop after N irrelevant papers in a row, most promising first (0 = score all)
+stop_min_fraction = 0.25 # with stop_after: always score at least this share
 survey_abstract = """
 We survey secure-aggregation protocols for federated learning, covering threat
 models, cryptographic building blocks, and robustness to poisoning.
@@ -56,6 +61,11 @@ models, cryptographic building blocks, and robustness to poisoning.
 enabled = true
 direction = "both"
 max_results_per_seed = 200
+max_candidates = 0 # overall cap on references, most-linked first (0 = no cap)
+
+# Exports from databases Surveyer can't query (Scopus, Web of Science, ...):
+# [import]
+# files = ["exports/scopus.ris", "exports/wos.bib"]
 
 # Must-cite:
 [seed]

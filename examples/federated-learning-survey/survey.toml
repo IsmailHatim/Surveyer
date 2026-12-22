@@ -1,0 +1,85 @@
+# Worked example: reproducing Yang et al. (2019),
+# "Federated Machine Learning: Concept and Applications" (ACM TIST).
+# LLM screening is OFF: the headline is retrieval recall over papers.csv + excluded.csv.
+[project]
+name = "federated-learning-survey"
+output_dir = "runs/federated-learning-survey"
+export_format = "csv"
+
+[search]
+year_min = 2005
+year_max = 2019
+max_results_per_query = 150
+sources = ["openalex", "semantic_scholar", "dblp"]
+
+[[search.queries]]
+label = "fl_core"
+terms = "federated learning"
+[[search.queries]]
+label = "fl_concept"
+terms = "federated machine learning privacy preserving"
+[[search.queries]]
+label = "fl_hv"
+terms = "horizontal vertical federated learning"
+[[search.queries]]
+label = "fl_transfer"
+terms = "federated transfer learning"
+[[search.queries]]
+label = "fl_secure"
+terms = "secure aggregation differential privacy machine learning"
+[[search.queries]]
+label = "fl_comm"
+terms = "communication efficient distributed deep learning"
+[[search.queries]]
+label = "fl_ppml"
+terms = "privacy preserving machine learning"
+
+[dedup]
+title_threshold = 90
+
+[filter]
+concept_mode = "all"
+[filter.concepts]
+federated = ["federated learning", "federated", "collaborative learning", "distributed learning"]
+privacy = ["privacy", "differential privacy", "secure aggregation", "encryption"]
+[filter.keyword]
+exclude = []
+# The survey being reproduced: never kept, so its reference list can't leak.
+exclude_papers = ["10.1145/3298981", "10.48550/arXiv.1902.04885", "Federated Machine Learning: Concept and Applications", "Federated Machine Learning"]
+
+[filter.llm]
+enabled = false
+provider = "openai"
+model = "gpt-4o-mini"
+threshold = 0.7
+review_margin = 0.1
+survey_abstract = """
+We survey federated machine learning: training models across multiple parties
+holding decentralized, private data without exchanging the raw data. We cover
+the federated-learning concept and a categorization into horizontal federated
+learning, vertical federated learning, and federated transfer learning; the
+privacy and security mechanisms that protect participants (secure aggregation,
+differential privacy, homomorphic encryption); communication-efficient and
+distributed optimization; and applications. Out of scope: distributed training
+purely for speed with no privacy constraint, and non-learning distributed systems.
+"""
+
+# ~15% canonical, independently-recognizable must-cite papers (disclosed in README.md).
+[seed]
+ids = [
+  "arXiv:1602.05629",   # McMahan et al. 2017 - FederatedAveraging (FedAvg)
+  "arXiv:1610.05492",   # Konecny et al. 2016 - communication efficiency
+  "arXiv:1610.02527",   # Konecny et al. 2016 - federated optimization
+  "10.1145/3133956.3133982",  # Bonawitz et al. 2017 - practical secure aggregation
+  "10.1145/2810103.2813687",  # Shokri & Shmatikov 2015 - privacy-preserving deep learning
+  "10.1145/2976749.2978318",  # Abadi et al. 2016 - deep learning with differential privacy
+  "arXiv:1710.06963",   # McMahan et al. 2018 - learning differentially private RNNs
+  "arXiv:1705.10467",   # Smith et al. 2017 - federated multi-task learning
+  "arXiv:1712.07557",   # Geyer et al. 2017 - differentially private federated learning
+  "arXiv:1811.03604",   # Hard et al. 2018 - federated learning for mobile keyboard
+]
+
+[snowball]
+enabled = true
+direction = "backward"
+max_results_per_seed = 10000 # every reference
