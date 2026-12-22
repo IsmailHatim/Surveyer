@@ -188,3 +188,22 @@ def test_split_drops_similar_title_when_new_doi_is_weak_preprint():
     fresh, dropped = split_already_screened(fetched, baseline)
     assert fresh == []
     assert dropped == 1
+
+
+def test_untitled_records_never_match_each_other():
+    baseline = Baseline(included=[Record(title="!!!")], excluded=[])
+    fresh, dropped = split_already_screened([Record(title="???")], baseline)
+    assert dropped == 0 and len(fresh) == 1
+
+
+def test_unscreened_rows_are_not_pinned(tmp_path):
+    from surveyer.export import export_xlsx
+    from surveyer.models import Ledger
+
+    path = tmp_path / "v1.xlsx"
+    excluded = [
+        Record(title="Judged", screening_status="exclude"),
+        Record(title="Never judged", screening_status="unscreened"),
+    ]
+    export_xlsx([], excluded, Ledger(), path)
+    assert [r.title for r in load_baseline(path).excluded] == ["Judged"]

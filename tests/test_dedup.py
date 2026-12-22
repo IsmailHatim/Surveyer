@@ -180,11 +180,12 @@ def _brute_dedup(records, *, title_threshold=90):
         if norm:
             for existing, ex_norm in kept:
                 ex_doi = existing.doi.lower().strip() if existing.doi else None
+                both_arxiv = all(d and d.startswith("10.48550/") for d in (doi, ex_doi))
                 if (
                     doi
                     and ex_doi
                     and ex_doi != doi
-                    and not (_is_weak_doi(doi) or _is_weak_doi(ex_doi))
+                    and (both_arxiv or not (_is_weak_doi(doi) or _is_weak_doi(ex_doi)))
                 ):
                     continue
                 if fuzz.token_sort_ratio(norm, ex_norm) >= title_threshold:
@@ -246,3 +247,14 @@ def test_dedup_matches_brute_force_oracle():
         )
         assert [r.title for r in actual[0]] == [r.title for r in oracle[0]], seed
         assert actual[1] == oracle[1], seed
+
+
+def test_different_arxiv_papers_with_similar_titles_stay_apart():
+    a = Record(title="Scaling Laws Explained Part I", doi="10.48550/arXiv.1111.1")
+    b = Record(title="Scaling Laws Explained Part II", doi="10.48550/arXiv.2222.2")
+    assert deduplicate([a, b])[1] == 0
+    # A new version of the same preprint, or its published twin, still merges.
+    v2 = Record(title="Scaling Laws Explained Part I", doi="10.48550/arxiv.1111.1v2")
+    pub = Record(title="Scaling Laws Explained Part I", doi="10.1/journal")
+    merged, removed = deduplicate([a, v2, pub])
+    assert removed == 2 and merged[0].doi == "10.1/journal"

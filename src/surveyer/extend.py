@@ -6,9 +6,9 @@ from pathlib import Path
 
 import msgspec
 from openpyxl import load_workbook
-from rapidfuzz import fuzz
+from rapidfuzz import fuzz, process
 
-from surveyer.dedup import _is_weak_doi, normalize_title
+from surveyer.dedup import dois_conflict, normalize_title
 from surveyer.models import Record
 
 _REQUIRED_SHEETS = ("papers", "excluded")
@@ -74,6 +74,8 @@ def _records_from_sheet(ws, sheet_name: str) -> list[Record]:
                     f"number in column {column!r}: {value!r}"
                 ) from exc
 
+        if _str_or_none(cell("status")) == "unscreened":
+            continue  # the stopping rule left it unjudged: not a decision to pin
         title = _str_or_none(cell("title"))
         if title is None:
             raise ValueError(f"Sheet {sheet_name!r} row {row_num} has an empty title.")
@@ -121,39 +123,38 @@ def load_baseline(path: str | Path) -> Baseline:
 
 
 def split_already_screened(
-    records: list[Record], baseline: Baseline
+    records: list[Record],
+    baseline: Baseline,
+    *,
+    title_threshold: int = _TITLE_THRESHOLD,
 ) -> tuple[list[Record], int]:
     """Partition new records into (fresh, n_dropped) against screened papers."""
     screened = baseline.included + baseline.excluded
     known_dois = {r.doi.lower().strip() for r in screened if r.doi}
-    # Pair normalized title with normalized DOI for the fuzzy pass.
-    known_title_doi: list[tuple[str, str | None]] = [
-        (normalize_title(r.title), r.doi.lower().strip() if r.doi else None)
-        for r in screened
-    ]
+    # Untitled rows are left out: two empty titles must never match each other.
+    titled = [(norm, r.doi) for r in screened if (norm := normalize_title(r.title))]
+    known_titles = [norm for norm, _ in titled]
 
     fresh: list[Record] = []
     dropped = 0
     for r in records:
-        doi = r.doi.lower().strip() if r.doi else None
-        if doi and doi in known_dois:
+        if r.doi and r.doi.lower().strip() in known_dois:
             dropped += 1
             continue
         norm = normalize_title(r.title)
-        fuzzy_match = False
-        for ex_title, ex_doi in known_title_doi:
-            # Conflicting strong DOIs on both sides block the fuzzy drop.
-            if (
-                doi
-                and ex_doi
-                and ex_doi != doi
-                and not (_is_weak_doi(doi) or _is_weak_doi(ex_doi))
-            ):
-                continue
-            if fuzz.token_sort_ratio(norm, ex_title) >= _TITLE_THRESHOLD:
-                fuzzy_match = True
-                break
-        if fuzzy_match:
+        hits = (
+            process.extract(
+                norm,
+                known_titles,
+                scorer=fuzz.token_sort_ratio,
+                score_cutoff=title_threshold,
+                limit=None,
+            )
+            if norm and known_titles
+            else []
+        )
+        # Conflicting DOIs on both sides block the fuzzy drop.
+        if any(not dois_conflict(r.doi, titled[idx][1]) for _, _, idx in hits):
             dropped += 1
             continue
         fresh.append(r)

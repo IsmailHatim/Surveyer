@@ -11,19 +11,26 @@ import structlog
 
 from surveyer.models import Record
 from surveyer.sources.base import HttpClient
+from surveyer.sources.dblp import API_ROOT, APP_PARAMS
 
 log = structlog.get_logger()
 
-DBLP_REC = "https://dblp.org/rec/{key}.bib"
-# Official mirror with identical content, used when dblp.org rate-limits us.
-DBLP_REC_MIRROR = "https://dblp.uni-trier.de/rec/{key}.bib"
+DBLP_REC = f"{API_ROOT}/rec/{{key}}.bib"
+# After this many failures in a row, DBLP is considered down for the run.
+_DBLP_MAX_FAILURES = 3
 DOI_BASE = "https://doi.org/{doi}"
 _BIBTEX_ACCEPT = {"Accept": "application/x-bibtex"}
-# DBLP rate limits
-_MIN_INTERVAL = 1.5
+# DBLP allows 2 requests/s to identified apps
+_MIN_INTERVAL = 0.6
 
 
 _ENTRY_KEY_RE = re.compile(r"@\w+\s*\{\s*([^,\s}]+)")
+
+
+def _as_bibtex(text: str | None) -> str | None:
+    """Return text if it is a BibTeX entry; None for anything else (web pages)."""
+    text = (text or "").strip()
+    return text if text.startswith("@") else None
 
 
 def extract_bibtex_keys(records: list[Record]) -> set[str]:
@@ -37,15 +44,15 @@ def extract_bibtex_keys(records: list[Record]) -> set[str]:
     return keys
 
 
-def _citation_key(record: Record, seen: set[str]) -> str:
-    """A unique-within-run key like ``doe2024great``."""
-    surname = record.authors[0].split()[-1] if record.authors else ""
-    first_word = record.title.split()[0] if record.title else ""
-    base = f"{surname}{record.year or ''}{first_word}"
-    base = re.sub(r"[^A-Za-z0-9]", "", base).lower() or "ref"
+def _unique_key(base: str, seen: set[str]) -> str:
+    """Return base, or base plus a letter suffix (a, b, ..., aa) when it is taken.
+
+    Keys compare case-insensitively, as classic BibTeX does. The result is
+    added to seen.
+    """
     key = base
     n = 0
-    while key in seen:
+    while key.lower() in seen:
         # Base26 letter suffix
         n += 1
         suffix, m = "", n
@@ -53,8 +60,26 @@ def _citation_key(record: Record, seen: set[str]) -> str:
             m, r = divmod(m - 1, 26)
             suffix = chr(ord("a") + r) + suffix
         key = f"{base}{suffix}"
-    seen.add(key)
+    seen.add(key.lower())
     return key
+
+
+def _dedupe_entry_key(text: str, seen: set[str]) -> str:
+    """Rename a fetched entry's citation key when an earlier paper has it."""
+    m = _ENTRY_KEY_RE.search(text)
+    if m is None:
+        return text
+    key = _unique_key(m.group(1), seen)
+    return text[: m.start(1)] + key + text[m.end(1) :]
+
+
+def _citation_key(record: Record, seen: set[str]) -> str:
+    """A unique-within-run key like ``doe2024great``."""
+    surname = record.authors[0].split()[-1] if record.authors else ""
+    first_word = record.title.split()[0] if record.title else ""
+    base = f"{surname}{record.year or ''}{first_word}"
+    base = re.sub(r"[^A-Za-z0-9]", "", base).lower() or "ref"
+    return _unique_key(base, seen)
 
 
 def _escape_bibtex(value: str) -> str:
@@ -98,7 +123,7 @@ class BibtexResolver:
         """Initialise with an HTTP client used for both DBLP and DOI fetches."""
         self.client = client
         self._seen: set[str] = set()
-        self._dblp_rec = DBLP_REC
+        self._dblp_failures = 0
 
     def _fetch(self, url: str, headers: dict | None = None) -> str | None:
         try:
@@ -106,24 +131,24 @@ class BibtexResolver:
         except httpx.HTTPError as exc:
             log.warning("bibtex.fetch_failed", url=url, error=str(exc))
             return None
-        return text.strip() if text else None
+        return _as_bibtex(text)
 
     def _fetch_dblp(self, key: str) -> str | None:
-        """Fetch a DBLP .bib entry, falling back to the Trier mirror."""
+        """Fetch a DBLP .bib entry; repeated failures give up on DBLP for the run."""
         try:
-            text = self.client.get_text(self._dblp_rec.format(key=key))
+            text = self.client.get_text(DBLP_REC.format(key=key), params=APP_PARAMS)
         except httpx.HTTPError as exc:
-            if self._dblp_rec == DBLP_REC_MIRROR:
-                log.warning("bibtex.dblp_mirror_failed", key=key, error=str(exc))
-                return None
-            log.warning("bibtex.dblp_primary_failed", fallback=DBLP_REC_MIRROR)
-            self._dblp_rec = DBLP_REC_MIRROR  # sticky
-            return self._fetch_dblp(key)
-        return text.strip() if text else None
+            self._dblp_failures += 1
+            log.warning("bibtex.dblp_failed", key=key, error=str(exc))
+            if self._dblp_failures == _DBLP_MAX_FAILURES:
+                log.warning("bibtex.dblp_disabled", fallback="doi")
+            return None
+        self._dblp_failures = 0
+        return _as_bibtex(text)
 
     def resolve(self, record: Record) -> tuple[str, str]:
         """Return ``(bibtex_text, source)`` where source is dblp/doi/local."""
-        if record.dblp_key:
+        if record.dblp_key and self._dblp_failures < _DBLP_MAX_FAILURES:
             text = self._fetch_dblp(record.dblp_key)
             if text:
                 return text, "dblp"
@@ -139,11 +164,13 @@ class BibtexResolver:
         self, records: list[Record], *, seed_keys: set[str] | None = None
     ) -> None:
         """Resolve and set bibtex/bibtex_source on each record."""
-        self._seen = set(seed_keys or ())
+        self._seen = {k.lower() for k in seed_keys or ()}
         n_local = 0
         total = len(records)
         for i, r in enumerate(records, start=1):
             text, source = self.resolve(r)
+            if source != "local":  # local keys are already unique
+                text = _dedupe_entry_key(text, self._seen)
             r.bibtex = text
             r.bibtex_source = source
             if source == "local":

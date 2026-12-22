@@ -11,13 +11,31 @@ from surveyer.models import Record
 _PUNCT = re.compile(r"[^\w\s]")
 _SPACE = re.compile(r"\s+")
 
+_ARXIV_PREFIX = "10.48550/"
 # DOI prefixes of preprint/deposit registrars (arXiv, Zenodo).
-_WEAK_DOI_PREFIXES = ("10.48550/", "10.5281/")
+_WEAK_DOI_PREFIXES = (_ARXIV_PREFIX, "10.5281/")
 
 
 def _is_weak_doi(doi: str | None) -> bool:
     """True for preprint/deposit registrar DOIs (arXiv, Zenodo)."""
     return bool(doi) and doi.lower().startswith(_WEAK_DOI_PREFIXES)
+
+
+def dois_conflict(a: str | None, b: str | None) -> bool:
+    """True when two DOIs prove the papers differ, whatever their titles say.
+
+    A preprint DOI never conflicts with a publisher DOI (same paper, two homes),
+    but two different arXiv DOIs are two different papers. Zenodo mints a new DOI
+    per version, so different Zenodo DOIs prove nothing.
+    """
+    if not a or not b:
+        return False
+    a, b = a.lower().strip(), b.lower().strip()
+    if a == b:
+        return False
+    if a.startswith(_ARXIV_PREFIX) and b.startswith(_ARXIV_PREFIX):
+        return re.sub(r"v\d+$", "", a) != re.sub(r"v\d+$", "", b)
+    return not (_is_weak_doi(a) or _is_weak_doi(b))
 
 
 def normalize_title(title: str) -> str:
@@ -33,7 +51,16 @@ def _merge(into: Record, other: Record) -> None:
     if other.doi and _is_weak_doi(into.doi) and not _is_weak_doi(other.doi):
         into.doi = other.doi
     # Backfill missing scalar fields from the duplicate.
-    for field in ("doi", "abstract", "venue", "year", "url", "n_citations", "dblp_key"):
+    for field in (
+        "doi",
+        "abstract",
+        "venue",
+        "year",
+        "url",
+        "n_citations",
+        "dblp_key",
+        "openalex_id",
+    ):
         if getattr(into, field) is None and getattr(other, field) is not None:
             setattr(into, field, getattr(other, field))
     # Backfill an empty author list and union keywords across sources.
@@ -41,6 +68,8 @@ def _merge(into: Record, other: Record) -> None:
         into.authors = list(other.authors)
     if other.keywords:
         into.keywords = sorted(set(into.keywords) | set(other.keywords))
+    if other.seed_links:
+        into.seed_links = max(into.seed_links or 0, other.seed_links)
 
 
 def deduplicate(
@@ -72,13 +101,7 @@ def deduplicate(
             )
             for _, _score, idx in sorted(cands, key=lambda c: c[2]):
                 existing = kept_records[idx]
-                ex_doi = existing.doi.lower().strip() if existing.doi else None
-                if (
-                    doi
-                    and ex_doi
-                    and ex_doi != doi
-                    and not (_is_weak_doi(doi) or _is_weak_doi(ex_doi))
-                ):
+                if dois_conflict(doi, existing.doi):
                     continue
                 match = existing
                 break

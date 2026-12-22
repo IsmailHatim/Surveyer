@@ -14,7 +14,7 @@ from surveyer.sources.base import HttpClient
 def _resolver(tmp_path) -> BibtexResolver:
     def handler(request: httpx.Request) -> httpx.Response:
         host = request.url.host
-        if host == "dblp.org":
+        if host == "api.dblp.org":
             return httpx.Response(200, text="@article{DBLP:k, title={From DBLP}}")
         if host == "doi.org":
             return httpx.Response(200, text="@article{crossref, title={From DOI}}")
@@ -62,7 +62,7 @@ def test_resolve_all_sets_fields_and_unique_keys(tmp_path):
 def test_resolve_chains_through_failures(tmp_path):
     # DBLP 404s and DOI errors -> fall all the way through to local.
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "dblp.org":
+        if request.url.host == "api.dblp.org":
             return httpx.Response(404)
         return httpx.Response(403)
 
@@ -79,35 +79,7 @@ def test_resolve_chains_through_failures(tmp_path):
     assert text.startswith("@misc{doe2024survey,")
 
 
-def test_resolve_dblp_falls_back_to_mirror_and_sticks(tmp_path):
-    calls = {"primary": 0, "mirror": 0}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "dblp.org":
-            calls["primary"] += 1
-            raise httpx.ConnectError("reset", request=request)
-        calls["mirror"] += 1
-        return httpx.Response(200, text="@article{DBLP:k, title={From mirror}}")
-
-    client = HttpClient(
-        cache_dir=tmp_path,
-        transport=httpx.MockTransport(handler),
-        max_retries=2,
-        backoff=0.0,
-    )
-    resolver = BibtexResolver(client)
-
-    text, source = resolver.resolve(Record(title="X", dblp_key="journals/k1"))
-    assert source == "dblp"
-    assert "From mirror" in text
-    assert calls["primary"] == 2  # retries exhausted once, then switched
-
-    resolver.resolve(Record(title="Y", dblp_key="journals/k2"))
-    assert calls["primary"] == 2  # sticky: second record skips dblp.org
-    assert calls["mirror"] == 2
-
-
-def test_resolve_dblp_404_is_authoritative_no_mirror(tmp_path):
+def test_resolve_dblp_404_is_authoritative(tmp_path):
     # A 404 means the record has no entry
     hosts: list[str] = []
 
@@ -119,7 +91,7 @@ def test_resolve_dblp_404_is_authoritative_no_mirror(tmp_path):
     r = Record(title="Survey", authors=["Jane Doe"], year=2024, dblp_key="journals/k")
     _, source = BibtexResolver(client).resolve(r)
     assert source == "local"
-    assert hosts == ["dblp.org"]  # mirror never tried
+    assert hosts == ["api.dblp.org"]
 
 
 def test_resolve_follows_doi_redirect(tmp_path):
@@ -215,3 +187,34 @@ def test_resolve_all_seeds_seen_from_baseline_keys(tmp_path):
     assert fresh.bibtex_source == "local"
     assert "@misc{doe2024greata," in fresh.bibtex
     assert "@misc{doe2024great," not in fresh.bibtex
+
+
+def test_fetched_entries_get_unique_keys(tmp_path):
+    """DOI registries hand out keys like Wang_2017 for many different papers."""
+
+    def handler(request):
+        return httpx.Response(200, text="@article{Wang_2017, title={T}}")
+
+    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
+    recs = [Record(title=str(i), doi=f"10.1/{i}") for i in range(3)]
+    BibtexResolver(client).resolve_all(recs, seed_keys={"wang_2017"})
+    keys = [extract_bibtex_keys([r]).pop() for r in recs]
+    assert keys == ["Wang_2017a", "Wang_2017b", "Wang_2017c"]
+    assert recs[0].bibtex.endswith(", title={T}}")
+
+
+def test_bot_check_page_is_never_used_as_bibtex(tmp_path):
+    """An HTML challenge falls back to the DOI, and DBLP is dropped after 3."""
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if "dblp" in request.url.host:
+            return httpx.Response(202, html="<!doctype html>not a bot?")
+        return httpx.Response(200, text="@article{K, title={T}}")
+
+    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
+    recs = [Record(title=str(i), doi=f"10.1/{i}", dblp_key=f"k{i}") for i in range(5)]
+    BibtexResolver(client).resolve_all(recs)
+    assert [r.bibtex_source for r in recs] == ["doi"] * 5
+    assert hosts.count("api.dblp.org") == 3
