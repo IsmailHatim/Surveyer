@@ -214,7 +214,7 @@ def test_apply_llm_filter_cancel_after_n_records():
                 event.set()
             return 0.9, "ok", {}
 
-    cfg = LLMConfig(enabled=True, threshold=0.5, survey_abstract="s")
+    cfg = LLMConfig(enabled=True, threshold=0.5, survey_abstract="s", workers=1)
     recs = [Record(title=f"r{i}", abstract="relevant") for i in range(5)]
     scorer = CancelOnNth(2)
     with pytest.raises(PipelineCancelled):
@@ -270,7 +270,7 @@ def test_render_user_prompt_without_concepts_has_no_concept_block():
 def test_system_prompt_defines_anchored_scale():
     from surveyer.filtering.llm import _SYSTEM
 
-    for anchor in ("1.0", "0.85", "0.7", "0.6", "0.5", "0.25", "0.0"):
+    for anchor in ("1.0", "0.85", "0.7", "0.5", "0.25", "0.0"):
         assert anchor in _SYSTEM
 
 
@@ -438,3 +438,130 @@ def test_score_exactly_at_lo_is_borderline():
     kept, excluded, borderline = apply_llm_filter(recs, cfg, TieredScorer())
     assert recs[0].screening_status == "borderline"
     assert borderline == 1 and excluded == 0
+
+
+def test_parallel_scoring_keeps_order_and_overlaps():
+    """Workers really run concurrently, and results stay matched to their record."""
+    barrier = threading.Barrier(4, timeout=5)  # deadlocks unless 4 run at once
+
+    class S:
+        def score(self, survey_abstract, record, *, concepts=None):
+            barrier.wait()
+            return float(record.abstract), "r", {}
+
+    recs = [Record(title=str(i), abstract=f"0.{i}") for i in range(1, 9)]
+    cfg = LLMConfig(enabled=True, threshold=0.5, survey_abstract="s", workers=4)
+    kept, excluded, _ = apply_llm_filter(recs, cfg, S())
+    assert [r.title for r in kept] == ["5", "6", "7", "8"]
+    assert excluded == 4
+    assert [r.llm_score for r in recs] == [float(r.abstract) for r in recs]
+
+
+def test_parallel_cancel_drops_the_queue():
+    event = threading.Event()
+
+    class S:
+        calls = 0
+
+        def score(self, survey_abstract, record, *, concepts=None):
+            S.calls += 1
+            event.set()
+            return 0.9, "r", {}
+
+    recs = [Record(title=str(i)) for i in range(200)]
+    cfg = LLMConfig(enabled=True, survey_abstract="s", workers=4)
+    with pytest.raises(PipelineCancelled):
+        apply_llm_filter(recs, cfg, S(), cancel=event)
+    assert S.calls <= 4
+
+
+def _stopping_corpus():
+    hits = [Record(title=f"graph paper {i}", abstract="graph 0.9") for i in range(10)]
+    misses = [Record(title=f"cooking {i}", abstract="pasta") for i in range(190)]
+    return misses + hits  # hits last, so only ranking can surface them
+
+
+class _GraphScorer:
+    def __init__(self):
+        self.calls = 0
+
+    def score(self, survey_abstract, record, *, concepts=None):
+        self.calls += 1
+        return (0.9 if "graph" in record.title else 0.1), "r", {}
+
+
+@pytest.mark.parametrize("workers", [1, 8])
+def test_stopping_rule_ranks_then_stops(workers):
+    from surveyer.filtering.llm import count_unscreened
+
+    cfg = LLMConfig(
+        enabled=True,
+        survey_abstract="graph learning",
+        workers=workers,
+        stop_after=20,
+        stop_min_fraction=0.1,
+    )
+    recs, scorer = _stopping_corpus(), _GraphScorer()
+    kept, excluded, _ = apply_llm_filter(recs, cfg, scorer)
+    assert len(kept) == 10  # every relevant paper found
+    assert scorer.calls == 32  # one chunk, whatever the worker count
+    assert count_unscreened(recs) == 168
+    assert excluded == 190
+    left = next(r for r in recs if r.screening_status == "unscreened")
+    assert left.llm_score is None and "not screened" in left.exclusion_reason
+
+
+def test_stopping_rule_honors_min_fraction_and_is_off_by_default():
+    recs, scorer = _stopping_corpus(), _GraphScorer()
+    cfg = LLMConfig(
+        enabled=True, survey_abstract="graph", stop_after=20, stop_min_fraction=0.5
+    )
+    apply_llm_filter(recs, cfg, scorer)
+    assert scorer.calls == 128  # first multiple of 32 past half of 200
+
+    scorer = _GraphScorer()
+    cfg = LLMConfig(enabled=True, survey_abstract="graph")
+    apply_llm_filter(_stopping_corpus(), cfg, scorer)
+    assert scorer.calls == 200
+
+
+def test_cache_rescoring_when_abstract_appears(tmp_path):
+    from surveyer.filtering.llm import CachingScorer
+
+    class S:
+        def score(self, survey_abstract, record, *, concepts=None):
+            return (0.9 if record.abstract else 0.1), "r", {}
+
+    cached = CachingScorer(S(), tmp_path)
+    assert cached.score("s", Record(title="t", doi="10.1/x"))[0] == 0.1
+    assert cached.score("s", Record(title="t", doi="10.1/x", abstract="a"))[0] == 0.9
+
+
+def test_openai_scorer_drops_unsupported_temperature(monkeypatch):
+    import httpx
+    import openai
+
+    from surveyer.filtering.llm import OpenAIScorer
+
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    sent = []
+
+    def handler(request):
+        import json
+
+        body = json.loads(request.content)
+        sent.append("temperature" in body)
+        if "temperature" in body:
+            return httpx.Response(
+                400, json={"error": {"message": "Unsupported value: 'temperature'"}}
+            )
+        message = {"role": "assistant", "content": '{"score": 0.8, "reason": "ok"}'}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    scorer = OpenAIScorer("reasoner")
+    scorer.client = openai.OpenAI(
+        api_key="x", http_client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    assert scorer.score("s", Record(title="a"))[0] == 0.8
+    scorer.score("s", Record(title="b"))
+    assert sent == [True, False, False]  # remembered after the first rejection

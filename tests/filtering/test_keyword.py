@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from surveyer.config import KeywordConfig
 from surveyer.filtering.keyword import apply_keyword_filter
 from surveyer.models import Record
@@ -291,3 +293,45 @@ def test_hard_gate_unchanged_default():
     assert kept == []
     assert excluded == 1
     assert reasons == {"matched 1/2 concepts (need ≥2)": 1}
+
+
+@pytest.mark.parametrize(
+    ("term", "text", "expected"),
+    [
+        ("graph neural network", "deep graph neural networks", True),
+        ("graph neural networks", "a graph neural network", True),
+        ("multi-modal", "multimodal learning", True),
+        ("multi-modal", "multi modal learning", True),
+        ("long range", "long-range attention", True),
+        ("ontology", "two ontologies", True),
+        ("gnn", "gnns", True),
+        ("c++", "a c++ library", True),
+        ("ml", "html pages", False),
+        ("review", "previewed", False),
+        ("transformer", "transformative", False),
+        ("class", "clas", False),
+        ("++", "a ++ b", False),
+    ],
+)
+def test_inclusion_tolerates_plurals_and_hyphens(term, text, expected):
+    from surveyer.filtering.keyword import _matches
+
+    assert _matches(term, text) is expected
+
+
+def test_exclusion_stays_exact():
+    cfg = KeywordConfig(exclude=["survey"])
+    kept, n, _ = apply_keyword_filter([Record(title="We surveys things")], cfg)
+    assert n == 0 and len(kept) == 1
+
+
+def test_exclude_papers_by_doi_or_title_even_in_soft_gate():
+    cfg = KeywordConfig(exclude_papers=["https://doi.org/10.1/ABC", "My Own Survey!"])
+    recs = [
+        Record(title="x", doi="10.1/abc"),
+        Record(title="my own survey"),
+        Record(title="My own survey of surveys", doi="10.1/abcd"),
+    ]
+    kept, n, reasons = apply_keyword_filter(recs, cfg, gate="soft")
+    assert [r.doi for r in kept] == ["10.1/abcd"]
+    assert reasons == {"listed in exclude_papers": 2}

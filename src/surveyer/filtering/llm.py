@@ -6,14 +6,17 @@ import hashlib
 import json
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import structlog
 
 from surveyer.cancel import check_cancelled
 from surveyer.config import LLMConfig
 from surveyer.models import Record
+from surveyer.prioritize import rank_records
+from surveyer.sources.base import write_atomic
 
 log = structlog.get_logger()
 
@@ -22,22 +25,28 @@ _SYSTEM = (
     "on a 0..1 scale.\n"
     "Use this anchored scale (judge the concept criteria first, "
     "then map to the closest anchor):\n"
-    "  1.0  - all concepts strongly addressed (the survey's core question)\n"
-    "  0.85 - all concepts addressed, one only partially\n"
-    "  0.7  - two concepts solid, the third weak/partial\n"
-    "  0.6  - two concepts solid, the third absent\n"
-    "  0.5  - partially relevant overall\n"
+    "  1.0  - every concept strongly addressed (the survey's core question)\n"
+    "  0.85 - every concept addressed, one only partially\n"
+    "  0.7  - most concepts solid, the rest weak or partial\n"
+    "  0.5  - about half of the concepts addressed; partially relevant overall\n"
     "  0.25 - tangential; mentions the area only in passing\n"
     "  0.0  - unrelated\n"
     "When concept criteria are given, first judge each concept as "
     '"yes", "partial", or "no", then derive the overall score from that '
-    "assessment.\n"
+    "assessment. Without criteria, apply the scale to the survey abstract as a "
+    "whole.\n"
+    "If the paper has no abstract, judge from the title and do not treat the "
+    "missing abstract as evidence of irrelevance.\n"
     'Return ONLY JSON: {"concepts": {<name>: "yes|partial|no"}, '
     '"score": <float 0..1>, "reason": <short string>}. '
     'If no concept criteria are given, return an empty object for "concepts".'
 )
 
-_PROMPT_VERSION = "1"  # bump when _SYSTEM or the prompt shape changes
+_PROMPT_VERSION = "2"  # bump when _SYSTEM or the prompt shape changes
+
+# The stopping rule is checked every N papers, whatever `workers` is, so that the
+# set of scored papers never depends on concurrency.
+_STOP_CHUNK = 32
 
 
 def _render_user_prompt(
@@ -106,6 +115,7 @@ class OpenAIScorer:
 
         self.model = model
         self.client = OpenAI(api_key=api_key)
+        self._temperature: dict = {"temperature": 0}
 
     def score(
         self,
@@ -115,18 +125,30 @@ class OpenAIScorer:
         concepts: dict[str, list[str]] | None = None,
     ) -> tuple[float, str, dict[str, str]]:
         """Score a record against the survey abstract via the OpenAI chat API."""
-        resp = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {"role": "system", "content": _SYSTEM},
-                {
-                    "role": "user",
-                    "content": _render_user_prompt(survey_abstract, record, concepts),
-                },
-            ],
-            response_format={"type": "json_object"},
-            temperature=0,
-        )
+        from openai import BadRequestError
+
+        messages = [
+            {"role": "system", "content": _SYSTEM},
+            {
+                "role": "user",
+                "content": _render_user_prompt(survey_abstract, record, concepts),
+            },
+        ]
+        create: Any = self.client.chat.completions.create
+        request: dict = {
+            "model": self.model,
+            "messages": messages,
+            "response_format": {"type": "json_object"},
+        }
+        try:
+            resp = create(**request, **self._temperature)
+        except BadRequestError as exc:
+            # Reasoning models only accept their default temperature.
+            if not self._temperature or "temperature" not in str(exc):
+                raise
+            log.warning("llm.temperature_unsupported", model=self.model)
+            self._temperature = {}
+            resp = create(**request)
         content = resp.choices[0].message.content
         if content is None:
             raise ValueError("LLM response had no content")
@@ -204,7 +226,9 @@ class CachingScorer:
         concepts: dict[str, list[str]] | None,
     ) -> Path:
         """Return the cache file path for this (abstract, record, concepts) triple."""
-        ident = record.doi or f"{record.title}|{record.abstract or ''}"
+        # Everything the judge sees is part of the key: a paper first scored without
+        # an abstract must be rescored once a source provides one.
+        ident = [record.doi or "", record.title, record.abstract or ""]
         canon_concepts = (
             sorted((k, sorted(v)) for k, v in concepts.items()) if concepts else []
         )
@@ -236,10 +260,79 @@ class CachingScorer:
         value, reason, verdicts = self.inner.score(
             survey_abstract, record, concepts=concepts
         )
-        cache.write_text(
-            json.dumps({"score": value, "reason": reason, "verdicts": verdicts})
+        write_atomic(
+            cache,
+            json.dumps({"score": value, "reason": reason, "verdicts": verdicts}),
         )
         return value, reason, verdicts
+
+
+_Outcome = tuple[float, str, dict[str, str]] | Exception
+
+
+def _score_all(
+    records: list[Record],
+    cfg: LLMConfig,
+    scorer: Scorer,
+    concepts: dict[str, list[str]] | None,
+    cancel: threading.Event | None,
+    *,
+    done: int,
+    total: int,
+) -> list[_Outcome]:
+    """Score records concurrently; outcomes come back in input order."""
+    lock = threading.Lock()
+    progress = done
+
+    def work(r: Record) -> _Outcome:
+        nonlocal progress
+        check_cancelled(cancel)
+        try:
+            value, reason, verdicts = scorer.score(
+                cfg.survey_abstract, r, concepts=concepts
+            )
+            outcome: _Outcome = (value, reason, verdicts)
+        except Exception as exc:  # noqa: BLE001 - routed to manual review
+            log.warning("llm.score_failed", title=r.title, error=str(exc))
+            outcome = exc
+        with lock:
+            progress += 1
+            log.info("llm.scoring", done=progress, total=total, title=r.title)
+        return outcome
+
+    pool = ThreadPoolExecutor(max_workers=cfg.workers)
+    try:
+        return list(pool.map(work, records))
+    finally:
+        # On cancellation, drop the queue; requests already in flight finish.
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _route(r: Record, outcome: _Outcome, cfg: LLMConfig) -> bool:
+    """Record the outcome on r; return True when it counts as irrelevant."""
+    if isinstance(outcome, Exception):
+        r.llm_score = None
+        r.llm_reason = "scoring failed - review manually"
+        r.screening_status = "borderline"  # kept for manual review
+        return False
+    value, reason, verdicts = outcome
+    r.llm_score = value
+    r.llm_reason = reason
+    r.concept_verdicts = verdicts
+    if value >= cfg.threshold:
+        r.screening_status = "include"
+        return False
+    if value >= cfg.threshold - cfg.review_margin:
+        r.screening_status = "borderline"
+        r.llm_reason = (
+            f"borderline ({value:.2f}) — {reason}"
+            if reason
+            else f"borderline ({value:.2f})"
+        )
+        return False
+    r.screening_status = "exclude"
+    r.exclusion_reason = f"llm score {value:.2f} < threshold {cfg.threshold}"
+    return True
 
 
 def apply_llm_filter(
@@ -250,45 +343,57 @@ def apply_llm_filter(
     concepts: dict[str, list[str]] | None = None,
     cancel: threading.Event | None = None,
 ) -> tuple[list[Record], int, int]:
-    """Score each record; route to include/borderline/exclude."""
+    """Score each record; route to include/borderline/exclude.
+
+    With ``stop_after`` set, papers are scored most-promising first and scoring
+    stops once that many in a row are irrelevant (and ``stop_min_fraction`` of
+    them has been scored). The rest are excluded with status "unscreened".
+    """
     if not cfg.enabled:
         return records, 0, 0
 
-    lo = cfg.threshold - cfg.review_margin
     total = len(records)
-    kept: list[Record] = []
-    borderline = 0
-    for i, r in enumerate(records, start=1):
-        check_cancelled(cancel)
-        log.info("llm.scoring", done=i, total=total, title=r.title)
-        try:
-            value, reason, verdicts = scorer.score(
-                cfg.survey_abstract, r, concepts=concepts
-            )
-        except Exception as exc:
-            log.warning("llm.score_failed", title=r.title, error=str(exc))
-            r.llm_score = None
-            r.llm_reason = "scoring failed - review manually"
-            r.screening_status = "borderline"
-            kept.append(r)  # not scored records are kept for manual review
-            continue
-        r.llm_score = value
-        r.llm_reason = reason
-        r.concept_verdicts = verdicts
-        if value >= cfg.threshold:
-            r.screening_status = "include"
-            kept.append(r)
-        elif value >= lo:
-            r.screening_status = "borderline"
-            r.llm_reason = (
-                f"borderline ({value:.2f}) — {reason}"
-                if reason
-                else (f"borderline ({value:.2f})")
-            )
-            borderline += 1
-            kept.append(r)
-        else:
-            r.screening_status = "exclude"
-            r.exclusion_reason = f"llm score {value:.2f} < threshold {cfg.threshold}"
+    stopping = cfg.stop_after > 0
+    queue = (
+        rank_records(records, cfg.survey_abstract, concepts) if stopping else records
+    )
+    chunk = _STOP_CHUNK if stopping else max(total, 1)
+    scored = 0
+    failed = 0
+    streak = 0  # consecutive irrelevant papers, in rank order
+    while scored < total:
+        batch = queue[scored : scored + chunk]
+        outcomes = _score_all(
+            batch, cfg, scorer, concepts, cancel, done=scored, total=total
+        )
+        for r, outcome in zip(batch, outcomes):
+            failed += isinstance(outcome, Exception)
+            streak = streak + 1 if _route(r, outcome, cfg) else 0
+        scored += len(batch)
+        if (
+            stopping
+            and streak >= cfg.stop_after
+            and scored >= cfg.stop_min_fraction * total
+        ):
+            break
+    for r in queue[scored:]:
+        r.screening_status = "unscreened"
+        r.exclusion_reason = (
+            f"not screened (stopped after {streak} irrelevant papers in a row)"
+        )
+    if scored < total:
+        log.info("llm.stopped_early", scored=scored, not_screened=total - scored)
+    if total and failed == scored:
+        log.error("llm.all_failed", total=scored, hint="check the API key and model")
+
+    kept = [r for r in records if r.screening_status in ("include", "borderline")]
+    borderline = sum(
+        r.screening_status == "borderline" and r.llm_score is not None for r in kept
+    )
     log.info("llm.scoring_done", total=total, kept=len(kept), borderline=borderline)
-    return kept, len(records) - len(kept), borderline
+    return kept, total - len(kept), borderline
+
+
+def count_unscreened(records: list[Record]) -> int:
+    """How many records the stopping rule left unscored."""
+    return sum(r.screening_status == "unscreened" for r in records)

@@ -6,6 +6,7 @@ import re
 from functools import lru_cache
 
 from surveyer.config import KeywordConfig, resolve_required_concepts
+from surveyer.dedup import normalize_title
 from surveyer.models import Record
 
 
@@ -18,6 +19,51 @@ def _term_pattern(term: str) -> re.Pattern[str]:
 def _contains(term: str, text: str) -> bool:
     """Whole-word match of term within already-lowercased text."""
     return _term_pattern(term).search(text) is not None
+
+
+@lru_cache(maxsize=4096)
+def _flexible_pattern(term: str) -> re.Pattern[str]:
+    """Like _term_pattern, but tolerant of plurals and hyphenation.
+
+    ``graph neural network`` also matches "graph neural networks", and
+    ``multi-modal`` also matches "multimodal" and "multi modal".
+    """
+    words = []
+    for word in term.lower().split():
+        parts = [re.escape(p) for p in re.split(r"[-‐‑–]", word) if p]
+        words.append(r"[\s\-‐‑–]?".join(parts))
+    body = r"[\s\-‐‑–]+".join(w for w in words if w)
+    last = re.search(r"[a-z]{4,}$", term.lower())
+    if last:  # short terms ("ml", "gnn") are left exact apart from a plain plural
+        if body.endswith("y"):
+            body = f"{body[:-1]}(?:y|ies)"
+        elif body.endswith("s") and not body.endswith("ss"):
+            body = f"{body}?"
+        else:
+            body = f"{body}(?:s|es)?"
+    elif re.search(r"[a-z]{2,}$", term.lower()):
+        body = f"{body}s?"
+    return re.compile(rf"(?<!\w){body}(?!\w)")
+
+
+def _matches(term: str, text: str) -> bool:
+    """Inclusion match: whole-word, tolerant of plurals and hyphenation."""
+    if not re.search(r"\w", term):
+        return False
+    return _flexible_pattern(term).search(text) is not None
+
+
+def _excluded_paper(record: Record, cfg: KeywordConfig) -> bool:
+    """True when the record is listed in exclude_papers, by DOI or exact title."""
+    if not cfg.exclude_papers:
+        return False
+    doi = (record.doi or "").lower().strip()
+    title = normalize_title(record.title)
+    for entry in cfg.exclude_papers:
+        e = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:)", "", entry.strip().lower())
+        if (doi and e == doi) or (title and normalize_title(entry) == title):
+            return True
+    return False
 
 
 def _haystack(r: Record) -> str:
@@ -41,6 +87,8 @@ def _classify(
     gate: str,
 ) -> tuple[str | None, str | None]:
     """Return (drop_reason, keyword_note) for a record."""
+    if _excluded_paper(record, cfg):
+        return "listed in exclude_papers", None
     text = _haystack(record)
     hit = _exclude_hit(text, cfg)
     if hit is not None:
@@ -51,14 +99,14 @@ def _classify(
         matched = sum(
             1
             for synonyms in concepts.values()
-            if any(_contains(syn, text) for syn in synonyms)
+            if any(_matches(syn, text) for syn in synonyms)
         )
         if matched < required:
             if gate == "soft":
                 return None, f"matched {matched}/{total} concepts lexically"
             return f"matched {matched}/{total} concepts (need ≥{required})", None
         return None, None
-    if cfg.include and not any(_contains(term, text) for term in cfg.include):
+    if cfg.include and not any(_matches(term, text) for term in cfg.include):
         if gate == "soft":
             return None, "no included keyword (advisory)"
         return "no included keyword", None
