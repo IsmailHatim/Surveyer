@@ -3,35 +3,40 @@
 from __future__ import annotations
 
 import threading
+from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import msgspec
 import structlog
 
-from surveyer.cancel import PipelineCancelled, check_cancelled
+from surveyer.cancel import check_cancelled
 from surveyer.config import SnowballConfig, SurveyConfig
 from surveyer.dedup import deduplicate
 from surveyer.export import export_extended
 from surveyer.extend import Baseline, load_baseline, split_already_screened
 from surveyer.filtering.keyword import apply_keyword_filter
-from surveyer.filtering.llm import Scorer, apply_llm_filter
+from surveyer.filtering.llm import Scorer, apply_llm_filter, count_unscreened
 from surveyer.ledger import save_ledger
 from surveyer.models import Ledger, QueryRetrieval, Record, SnowballLedger
+from surveyer.prioritize import rank_records
 from surveyer.prisma import render_prisma
 from surveyer.sources.base import HttpClient
 from surveyer.sources.openalex import (
     API,
     PAGE_SIZE,
-    _polite_params,
     _strip_doi,
+    bare_id,
+    build_openalex_client,
     parse_openalex,
 )
 
 log = structlog.get_logger()
 
-_ID_PREFIX = "https://openalex.org/"
-_BATCH = 50  # OpenAlex allows up to 50 OR values per filter
+_BATCH = 100  # OpenAlex allows up to 100 OR values per filter
+_DOI_BATCH = 50  # DOIs are long: keep the request URL to a sane length
 
 
 class SnowballFetch(msgspec.Struct):
@@ -43,22 +48,6 @@ class SnowballFetch(msgspec.Struct):
     backward: int
     forward: int
     retrieval: list[QueryRetrieval]
-
-
-def build_openalex_client(
-    cache_root: str | Path, *, refresh: bool = False
-) -> HttpClient:
-    """Build an OpenAlex HTTP client sharing the run's openalex cache dir."""
-    return HttpClient(
-        cache_dir=Path(cache_root) / "openalex", min_interval=0.2, refresh=refresh
-    )
-
-
-def _bare_id(url: str | None) -> str | None:
-    """Strip the OpenAlex URL prefix from a work id, leaving e.g. 'W123'."""
-    if not url:
-        return None
-    return url.removeprefix(_ID_PREFIX)
 
 
 class OpenAlexSnowball:
@@ -75,115 +64,184 @@ class OpenAlexSnowball:
         *,
         cancel: threading.Event | None = None,
     ) -> SnowballFetch:
-        """Resolve each seed in OpenAlex and collect its refs/citations."""
-        candidates: list[Record] = []
-        resolved = 0
-        backward = 0
-        forward = 0
-        backward_total = 0  # references available across seeds (pre-cap)
-        forward_total = 0  # citing works available across seeds (API meta.count)
+        """Resolve the seeds in OpenAlex and collect their refs/citations.
+
+        References are pooled over all seeds before any metadata is fetched, so a
+        paper cited by many seeds costs one lookup and carries that count as
+        ``seed_links``. If OpenAlex fails hard (typically a spent daily budget),
+        citation-chasing stops and the candidates gathered so far are returned.
+        """
         want_back = cfg.direction in ("backward", "both")
         want_fwd = cfg.direction in ("forward", "both")
+        works: list[dict] = []
+        backward: list[Record] = []
+        forward: list[Record] = []
+        n_references = 0  # distinct references available (pre-cap)
+        n_citing = 0  # citing works available across seeds (API meta.count)
+        error: str | None = None
+        try:
+            for batch in self._resolve_all(seeds, cancel):
+                works.extend(batch)
+        except (httpx.HTTPError, RuntimeError) as exc:
+            error = str(exc)
 
-        for seed in seeds:
-            check_cancelled(cancel)
-            if not seed.doi:
-                continue
-            work = self._resolve(seed.doi)
-            if work is None:
-                continue
-            resolved += 1
+        if want_back and error is None:
+            all_refs = {u for w in works for u in w.get("referenced_works") or []}
+            n_references = len(all_refs)
+            links = _pool_references(works, cfg.max_results_per_seed)
+            # Most-linked first: if the cap or the budget bites, the best are in.
+            ranked = [wid for wid, _ in links.most_common(cfg.max_candidates or None)]
+            log.info(
+                "snowball.references",
+                seeds=len(works),
+                distinct=n_references,
+                fetching=len(ranked),
+            )
             try:
-                if want_back:
-                    ref_ids = [_bare_id(u) for u in work.get("referenced_works", [])]
-                    ref_ids = [r for r in ref_ids if r]
-                    backward_total += len(ref_ids)
-                    recs = self._works_by_ids(ref_ids[: cfg.max_results_per_seed])
-                    _tag(recs, "snowball:backward")
-                    backward += len(recs)
-                    candidates.extend(recs)
-                if want_fwd:
-                    wid = _bare_id(work.get("id"))
-                    if wid:
-                        recs, citing_total = self._citing(wid, cfg.max_results_per_seed)
-                        forward_total += citing_total
-                        _tag(recs, "snowball:forward")
-                        forward += len(recs)
-                        candidates.extend(recs)
-            except (httpx.HTTPStatusError, RuntimeError) as exc:
-                # An HTTP failure here (typically OpenAlex's daily-quota 429 after
-                # retries are exhausted) means every further call would also fail.
-                # Stop citation-chasing and keep the candidates gathered so far
-                # rather than crashing the whole pipeline with no output written.
-                log.warning(
-                    "snowball.aborted",
-                    reason="http error during citation fetch (likely OpenAlex quota)",
-                    error=str(exc),
-                    seeds_processed=resolved,
-                    candidates=len(candidates),
-                )
-                break
+                for start in range(0, len(ranked), _BATCH):
+                    check_cancelled(cancel)
+                    recs = self._works_by_ids(ranked[start : start + _BATCH])
+                    for r in recs:
+                        r.seed_links = links.get(r.openalex_id or "")
+                    backward.extend(recs)
+            except (httpx.HTTPError, RuntimeError) as exc:
+                error = str(exc)
 
+        if want_fwd and error is None:
+            found: dict[str, Record] = {}
+            try:
+                for work in works:
+                    check_cancelled(cancel)
+                    wid = bare_id(work.get("id"))
+                    if not wid:
+                        continue
+                    recs, total = self._citing(wid, cfg.max_results_per_seed)
+                    n_citing += total
+                    for r in recs:
+                        known = found.get(r.openalex_id or "")
+                        if known is not None:
+                            known.seed_links = (known.seed_links or 0) + 1
+                            continue
+                        r.seed_links = 1
+                        forward.append(r)
+                        if r.openalex_id:
+                            found[r.openalex_id] = r
+            except (httpx.HTTPError, RuntimeError) as exc:
+                error = str(exc)
+
+        _tag(backward, "snowball:backward")
+        _tag(forward, "snowball:forward")
+        candidates = backward + forward
+        if error is not None:
+            log.warning(
+                "snowball.aborted",
+                reason="http error during citation fetch (likely OpenAlex budget)",
+                error=error,
+                candidates=len(candidates),
+            )
         log.info(
             "snowball.fetched",
             seeds=len(seeds),
-            resolved=resolved,
-            backward=backward,
-            forward=forward,
+            resolved=len(works),
+            backward=len(backward),
+            forward=len(forward),
         )
         retrieval = [
             QueryRetrieval(
                 source="openalex",
                 query_label="snowball:backward",
                 requested=cfg.max_results_per_seed,
-                retrieved=backward,
-                api_total=backward_total if want_back else None,
+                retrieved=len(backward),
+                api_total=n_references if want_back else None,
+                error=error,
             ),
             QueryRetrieval(
                 source="openalex",
                 query_label="snowball:forward",
                 requested=cfg.max_results_per_seed,
-                retrieved=forward,
-                api_total=forward_total if want_fwd else None,
+                retrieved=len(forward),
+                api_total=n_citing if want_fwd else None,
+                error=error,
             ),
         ]
         return SnowballFetch(
             candidates=candidates,
             seeds_total=len(seeds),
-            seeds_resolved=resolved,
-            backward=backward,
-            forward=forward,
+            seeds_resolved=len(works),
+            backward=len(backward),
+            forward=len(forward),
             retrieval=retrieval,
         )
 
-    def _resolve(self, doi: str) -> dict | None:
-        """Look a seed up by DOI; return the OpenAlex work or None if not found."""
-        # OpenAlex wants a bare DOI; a full https://doi.org/... URL 404s.
-        clean = _strip_doi(doi) or doi.strip()
-        url = f"{API}/doi:{clean}"
+    def _resolve_all(
+        self, seeds: list[Record], cancel: threading.Event | None
+    ) -> Iterator[list[dict]]:
+        """Yield OpenAlex works for the seeds, by OpenAlex id if known, else DOI."""
+        ids = {s.openalex_id: None for s in seeds if s.openalex_id}
+        dois = {
+            doi.strip().lower(): None
+            for s in seeds
+            if not s.openalex_id and (doi := _strip_doi(s.doi))
+        }
+        # `,` and `|` are filter syntax, so those rare DOIs are looked up singly.
+        single = [d for d in dois if "," in d or "|" in d]
+        plain = [d for d in dois if "," not in d and "|" not in d]
+        seen: set[str] = set()
+        for field, values, size in (
+            ("openalex_id", list(ids), _BATCH),
+            ("doi", plain, _DOI_BATCH),
+        ):
+            for start in range(0, len(values), size):
+                check_cancelled(cancel)
+                yield _unseen(self._lookup(field, values[start : start + size]), seen)
+        for doi in single:
+            check_cancelled(cancel)
+            work = self._resolve_one(doi)
+            if work is not None:
+                yield _unseen([work], seen)
+
+    def _lookup(self, field: str, values: list[str]) -> list[dict]:
+        """Fetch id + references for one batch of ids, splitting on a rejection."""
+        try:
+            raw = self.client.get_json(
+                API,
+                params={
+                    "filter": f"{field}:{'|'.join(values)}",
+                    "select": "id,doi,referenced_works",
+                    "per-page": _BATCH,
+                },
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (400, 404, 414):
+                raise
+            # One malformed id rejects the whole batch: bisect to isolate it.
+            if len(values) == 1:
+                log.warning("snowball.resolve_failed", id=values[0], error=str(exc))
+                return []
+            mid = len(values) // 2
+            return self._lookup(field, values[:mid]) + self._lookup(field, values[mid:])
+        return raw.get("results") or []
+
+    def _resolve_one(self, doi: str) -> dict | None:
+        """Look one DOI up directly; None when OpenAlex doesn't have it."""
         try:
             return self.client.get_json(
-                url, params=_polite_params({"select": "id,referenced_works"})
+                f"{API}/doi:{quote(doi, safe='/')}",
+                params={"select": "id,referenced_works"},
             )
-        except PipelineCancelled:
-            raise
-        except Exception as exc:  # noqa: BLE001 - any failure means "skip this seed"
-            log.warning("snowball.resolve_failed", doi=doi, error=str(exc))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                raise
+            log.warning("snowball.resolve_failed", id=doi, error=str(exc))
             return None
 
     def _works_by_ids(self, ids: list[str]) -> list[Record]:
-        """Fetch metadata for OpenAlex work ids, batched 50 at a time."""
-        out: list[Record] = []
-        for i in range(0, len(ids), _BATCH):
-            chunk = ids[i : i + _BATCH]
-            raw = self.client.get_json(
-                API,
-                params=_polite_params(
-                    {"filter": f"openalex_id:{'|'.join(chunk)}", "per-page": 200}
-                ),
-            )
-            out.extend(parse_openalex(raw))
-        return out
+        """Fetch full metadata for one batch of OpenAlex work ids."""
+        raw = self.client.get_json(
+            API,
+            params={"filter": f"openalex_id:{'|'.join(ids)}", "per-page": _BATCH},
+        )
+        return parse_openalex(raw)
 
     def _citing(self, work_id: str, cap: int) -> tuple[list[Record], int]:
         """Fetch works citing work_id (forward), paginated up to cap."""
@@ -194,13 +252,11 @@ class OpenAlexSnowball:
         while len(out) < cap:
             raw = self.client.get_json(
                 API,
-                params=_polite_params(
-                    {
-                        "filter": f"cites:{work_id}",
-                        "per-page": per_page,
-                        "page": page,
-                    }
-                ),
+                params={
+                    "filter": f"cites:{work_id}",
+                    "per-page": per_page,
+                    "page": page,
+                },
             )
             if page == 1:
                 api_total = int(raw.get("meta", {}).get("count", 0) or 0)
@@ -210,6 +266,27 @@ class OpenAlexSnowball:
                 break
             page += 1
         return out[:cap], api_total
+
+
+def _unseen(works: list[dict], seen: set[str]) -> list[dict]:
+    """Drop works already resolved through another seed."""
+    fresh = []
+    for w in works:
+        wid = w.get("id") or ""
+        if wid not in seen:
+            seen.add(wid)
+            fresh.append(w)
+    return fresh
+
+
+def _pool_references(works: list[dict], cap: int) -> Counter[str]:
+    """Count how many seeds cite each work, over the first cap refs of each seed."""
+    return Counter(
+        wid
+        for w in works
+        for u in (w.get("referenced_works") or [])[:cap]
+        if (wid := bare_id(u))
+    )
 
 
 def _tag(records: list[Record], label: str) -> None:
@@ -237,7 +314,9 @@ def snowball_stage(
         fetch.candidates, title_threshold=cfg.dedup.title_threshold
     )
     baseline = Baseline(included=already_seen, excluded=[])
-    fresh, seen_dupes = split_already_screened(deduped, baseline)
+    fresh, seen_dupes = split_already_screened(
+        deduped, baseline, title_threshold=cfg.dedup.title_threshold
+    )
 
     # Keyword filter, then LLM filter, mirroring the main pipeline.
     gate = cfg.filter.keyword_gate
@@ -270,6 +349,7 @@ def snowball_stage(
     kept_llm_ids = {id(r) for r in after_llm}
     excluded.extend(r for r in after_kw if id(r) not in kept_llm_ids)
 
+    not_screened = count_unscreened(after_kw)
     ledger = SnowballLedger(
         seeds=fetch.seeds_total,
         seeds_resolved=fetch.seeds_resolved,
@@ -279,7 +359,8 @@ def snowball_stage(
         duplicates_removed=internal_dupes + seen_dupes,
         excluded_keyword=excluded_kw,
         excluded_keyword_reasons=kw_reasons,
-        excluded_llm=len(after_kw) - len(after_llm),
+        excluded_llm=len(after_kw) - len(after_llm) - not_screened,
+        not_screened=not_screened,
         included=len(after_llm),
         retrieval=fetch.retrieval,
     )
@@ -329,6 +410,7 @@ def run_snowball(
         seeds, already_seen, cfg, scorer, fetcher
     )
 
+    kept_b = rank_records(kept_b, cfg.filter.llm.survey_abstract, cfg.filter.concepts)
     if resolve_bibtex:
         from surveyer.bibtex import build_resolver, extract_bibtex_keys
 

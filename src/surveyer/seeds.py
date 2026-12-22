@@ -11,7 +11,11 @@ from surveyer.cancel import PipelineCancelled, check_cancelled
 from surveyer.models import Record, SeedLedger
 from surveyer.sources.base import HttpClient
 from surveyer.sources.openalex import API as OPENALEX_API
-from surveyer.sources.openalex import _strip_doi, parse_openalex_work
+from surveyer.sources.openalex import (
+    _strip_doi,
+    build_openalex_client,
+    parse_openalex_work,
+)
 from surveyer.sources.semantic_scholar import (
     FIELDS,
     PAPER_API,
@@ -29,7 +33,9 @@ def detect_seed_id(raw: str) -> tuple[str, str | None]:
     if low.startswith("corpusid:"):
         return f"CorpusID:{s.split(':', 1)[1]}", None
     if low.startswith("arxiv:"):
-        return f"ARXIV:{s.split(':', 1)[1]}", None
+        arxiv_id = s.split(":", 1)[1].strip()
+        # Every arXiv paper has this DOI, which enables the OpenAlex fallback.
+        return f"ARXIV:{arxiv_id}", f"10.48550/arXiv.{arxiv_id}"
     if low.startswith("doi:"):
         s = s.split(":", 1)[1]
         low = s.lower()
@@ -119,7 +125,4 @@ def build_seed_resolver(
         headers=make_headers(),
         refresh=refresh,
     )
-    openalex = HttpClient(
-        cache_dir=cache / "openalex", min_interval=0.2, refresh=refresh
-    )
-    return SeedResolver(s2, openalex)
+    return SeedResolver(s2, build_openalex_client(cache, refresh=refresh))

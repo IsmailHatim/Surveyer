@@ -13,7 +13,7 @@ from surveyer.sources.base import HttpClient
         ("10.1/abc", "10.1/abc"),
         ("https://doi.org/10.1/abc", "10.1/abc"),
         ("CorpusID:268417919", None),
-        ("arXiv:2409.07825", None),
+        ("arXiv:2409.07825", "10.48550/arXiv.2409.07825"),
         ("DOI:10.1/abc", "10.1/abc"),
     ],
 )

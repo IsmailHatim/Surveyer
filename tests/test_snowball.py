@@ -17,12 +17,11 @@ def _work(wid, title, refs=None):
 
 
 def _handler(request: httpx.Request) -> httpx.Response:
-    path = request.url.path
     params = request.url.params
-    if "/doi:" in path:
-        # seed lookup
-        return httpx.Response(200, json=_work("W1", "Seed", refs=["W2", "W3"]))
     flt = params.get("filter", "")
+    if flt.startswith("doi:"):  # seed lookup
+        work = _work("W1", "Seed", refs=["W2", "W3"])
+        return httpx.Response(200, json={"results": [work]})
     if flt.startswith("openalex_id:"):  # backward batch
         return httpx.Response(
             200,
@@ -84,11 +83,11 @@ def test_seed_without_doi_is_skipped(tmp_path):
 
 def test_full_url_seed_doi_is_stripped(tmp_path):
     # A seed whose DOI is a full https://doi.org/... URL must resolve: OpenAlex
-    # wants a bare DOI, so the prefix has to be stripped before /doi: lookup.
-    seen_paths: list[str] = []
+    # wants a bare DOI, so the prefix has to be stripped before the lookup.
+    seen_filters: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen_paths.append(request.url.path)
+        seen_filters.append(request.url.params.get("filter", ""))
         return _handler(request)
 
     client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
@@ -96,17 +95,14 @@ def test_full_url_seed_doi_is_stripped(tmp_path):
     seeds = [Record(title="Seed", doi="https://doi.org/10.1/seed")]
     result = sb.fetch(seeds, SnowballConfig(enabled=True, direction="backward"))
     assert result.seeds_resolved == 1
-    doi_path = next(p for p in seen_paths if "/doi:" in p)
-    assert "/doi:10.1/seed" in doi_path
-    assert "doi.org" not in doi_path
+    assert seen_filters[0] == "doi:10.1/seed"
 
 
 def test_forward_is_capped(tmp_path):
     def many(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
         params = request.url.params
-        if "/doi:" in path:
-            return httpx.Response(200, json=_work("W1", "Seed"))
+        if params.get("filter", "").startswith("doi:"):
+            return httpx.Response(200, json={"results": [_work("W1", "Seed")]})
         if params.get("filter", "").startswith("cites:"):
             page = int(params.get("page", "1"))
             per = int(params["per-page"])
@@ -143,43 +139,105 @@ def test_retrieval_rows_carry_api_total(tmp_path):
     assert rows["snowball:forward"].api_total == 1
 
 
-def test_fetch_aborts_gracefully_on_quota_429(tmp_path):
-    """A daily-cap 429 mid-fetch stops the snowball and returns partial results.
-
-    OpenAlex's daily quota can be exhausted mid-run; the metadata batch fetch
-    then 429s after its retries. That must degrade to the candidates gathered
-    from earlier seeds (with a warning), never crash the whole pipeline.
-    """
+def _openalex(refs: dict[str, list[str]], log: list[str], fail_after=None):
+    """Fake OpenAlex: seeds 10.1/<name> reference refs[<name>]."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        path = request.url.path
-        flt = request.url.params.get("filter", "")
-        if "/doi:10.1/a" in path:
-            return httpx.Response(200, json=_work("W1", "Seed A", refs=["W2"]))
-        if "/doi:10.1/b" in path:
-            return httpx.Response(200, json=_work("W9", "Seed B", refs=["W8"]))
-        if flt == "openalex_id:W2":  # seed A's refs resolve fine
-            return httpx.Response(
-                200,
-                json={
-                    "meta": {"count": 1},
-                    "results": [{"title": "Ref A", "doi": "https://doi.org/10.1/ra"}],
-                },
-            )
-        if flt == "openalex_id:W8":  # seed B's batch hits the daily cap
+        field, _, values = request.url.params["filter"].partition(":")
+        log.append(field)
+        if fail_after is not None and log.count("openalex_id") > fail_after:
             return httpx.Response(429, headers={"Retry-After": "60000"}, json={})
-        return httpx.Response(404, json={})
+        ids = values.split("|")
+        if field == "doi":
+            names = [d.removeprefix("10.1/") for d in ids]
+            works = [_work(f"S{n}", n, refs=refs[n]) for n in names if n in refs]
+        else:
+            works = [_work(w, f"Paper {w}") for w in ids]
+        return httpx.Response(200, json={"results": works})
 
-    # max_retries=1 so the 429 raises immediately without backoff sleeps.
+    return handler
+
+
+def test_references_are_pooled_batched_and_ranked(tmp_path):
+    """120 seeds sharing references cost a handful of calls, not one per seed."""
+    refs = {str(i): ["W1", f"W{100 + i}"] for i in range(120)}
+    refs["0"].append("W101")  # now cited by seeds 0 and 1
+    log: list[str] = []
     client = HttpClient(
-        cache_dir=tmp_path, transport=httpx.MockTransport(handler), max_retries=1
+        cache_dir=tmp_path, transport=httpx.MockTransport(_openalex(refs, log))
     )
-    sb = OpenAlexSnowball(client)
-    seeds = [Record(title="Seed A", doi="10.1/a"), Record(title="Seed B", doi="10.1/b")]
-    result = sb.fetch(seeds, SnowballConfig(enabled=True, direction="backward"))
-    # Seed A's candidate survives; the 429 aborts the loop instead of crashing.
-    assert [r.title for r in result.candidates] == ["Ref A"]
-    assert result.backward == 1
+    seeds = [Record(title=n, doi=f"10.1/{n}") for n in refs]
+    result = OpenAlexSnowball(client).fetch(
+        seeds, SnowballConfig(enabled=True, direction="backward")
+    )
+    assert result.seeds_resolved == 120
+    assert result.backward == 121  # distinct references
+    assert log == ["doi"] * 3 + ["openalex_id"] * 2
+    top = result.candidates[:3]
+    assert [(r.openalex_id, r.seed_links) for r in top] == [
+        ("W1", 120),
+        ("W101", 2),
+        ("W100", 1),
+    ]
+
+
+def test_max_candidates_keeps_the_most_linked(tmp_path):
+    refs = {"a": ["W1", "W2"], "b": ["W3", "W2"]}
+    client = HttpClient(
+        cache_dir=tmp_path, transport=httpx.MockTransport(_openalex(refs, []))
+    )
+    seeds = [Record(title=n, doi=f"10.1/{n}") for n in refs]
+    cfg = SnowballConfig(enabled=True, direction="backward", max_candidates=1)
+    result = OpenAlexSnowball(client).fetch(seeds, cfg)
+    assert [r.openalex_id for r in result.candidates] == ["W2"]
+    assert result.retrieval[0].api_total == 3  # truncation stays visible
+
+
+def test_known_openalex_id_resolves_a_seed_without_doi(tmp_path):
+    def handler(request):
+        flt = request.url.params["filter"]
+        if "select" in request.url.params:
+            assert flt == "openalex_id:W9"
+            return httpx.Response(200, json={"results": [_work("W9", "S", ["W1"])]})
+        return httpx.Response(200, json={"results": [_work("W1", "Ref")]})
+
+    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
+    result = OpenAlexSnowball(client).fetch(
+        [Record(title="no doi", openalex_id="W9")],
+        SnowballConfig(enabled=True, direction="backward"),
+    )
+    assert [r.title for r in result.candidates] == ["Ref"]
+
+
+def test_one_malformed_doi_does_not_lose_the_batch(tmp_path):
+    good = _openalex({"a": ["W1"], "b": ["W2"]}, [])
+
+    def handler(request):
+        if "bad" in request.url.params["filter"]:
+            return httpx.Response(400, json={})
+        return good(request)
+
+    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
+    seeds = [Record(title=n, doi=f"10.1/{n}") for n in ("a", "bad", "b")]
+    result = OpenAlexSnowball(client).fetch(
+        seeds, SnowballConfig(enabled=True, direction="backward")
+    )
+    assert result.seeds_resolved == 2
+
+
+def test_fetch_aborts_gracefully_on_quota_429(tmp_path):
+    """A spent daily budget mid-fetch keeps the batches already retrieved."""
+    refs = {"a": [f"W{i}" for i in range(150)]}
+    client = HttpClient(
+        cache_dir=tmp_path,
+        transport=httpx.MockTransport(_openalex(refs, [], fail_after=1)),
+    )
+    result = OpenAlexSnowball(client).fetch(
+        [Record(title="a", doi="10.1/a")],
+        SnowballConfig(enabled=True, direction="backward"),
+    )
+    assert result.backward == 100
+    assert result.retrieval[0].error
 
 
 def test_snowball_stage_dedups_and_screens(tmp_path):
@@ -197,11 +255,10 @@ def test_snowball_stage_dedups_and_screens(tmp_path):
     # Candidates: a graph paper (keep), an off-topic paper (keyword-drop),
     # and one that duplicates an already-seen record (dedup-drop).
     def handler(request: httpx.Request) -> httpx.Response:
-        if "/doi:" in request.url.path:
-            return httpx.Response(
-                200, json=_work("W1", "Seed", refs=["W2", "W3", "W4"])
-            )
         flt = request.url.params.get("filter", "")
+        if flt.startswith("doi:"):
+            work = _work("W1", "Seed", refs=["W2", "W3", "W4"])
+            return httpx.Response(200, json={"results": [work]})
         if flt.startswith("openalex_id:"):
             return httpx.Response(
                 200,
@@ -311,39 +368,6 @@ def test_snowball_soft_gate_keeps_near_miss(tmp_path):
     )
     assert any(r.doi == "10.1/c" for r in kept)
     assert ledger.excluded_keyword == 0
-
-
-def test_snowball_sends_mailto_when_env_set(tmp_path, monkeypatch):
-    """When OPENALEX_MAILTO is set, all snowball OpenAlex requests include the mailto param."""
-    monkeypatch.setenv("OPENALEX_MAILTO", "snow@example.org")
-    seen_mailto: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_mailto.append(request.url.params.get("mailto", ""))
-        return _handler(request)
-
-    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
-    sb = OpenAlexSnowball(client)
-    seeds = [Record(title="Seed", doi="10.1/seed")]
-    sb.fetch(seeds, SnowballConfig(enabled=True, direction="both"))
-    assert len(seen_mailto) >= 1
-    assert all(m == "snow@example.org" for m in seen_mailto)
-
-
-def test_snowball_no_mailto_when_env_unset(tmp_path, monkeypatch):
-    """When OPENALEX_MAILTO is unset, no mailto param appears in snowball requests."""
-    monkeypatch.delenv("OPENALEX_MAILTO", raising=False)
-    seen_params: list[dict] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_params.append(dict(request.url.params))
-        return _handler(request)
-
-    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
-    sb = OpenAlexSnowball(client)
-    seeds = [Record(title="Seed", doi="10.1/seed")]
-    sb.fetch(seeds, SnowballConfig(enabled=True, direction="both"))
-    assert all("mailto" not in p for p in seen_params)
 
 
 def test_run_snowball_appends_to_workbook(tmp_path):
