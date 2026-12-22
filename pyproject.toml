@@ -1,7 +1,8 @@
 [project]
 name = "surveyer"
-version = "1.1.0"
-description = "Standard tool for survey research."
+version = "1.1.1"
+description = "Reproducible literature search for academic surveys: fetch, deduplicate, screen, BibTeX and PRISMA."
+keywords = ["survey", "literature-review", "systematic-review", "prisma", "bibtex"]
 requires-python = ">= 3.11"
 readme = "README.md"
 license = "MIT"
@@ -34,6 +35,10 @@ dev = [
     "ruff>=0.15.16",
 ]
 
+[project.urls]
+Homepage = "https://github.com/IsmailHatim/Surveyer"
+Issues = "https://github.com/IsmailHatim/Surveyer/issues"
+
 [project.scripts]
 surveyer = "surveyer.cli:app"
 
@@ -43,6 +48,10 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/surveyer"]
+
+# An allowlist, so untracked local files can never end up in a published archive.
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "README.md", "LICENSE", "pyproject.toml"]
 
 [tool.uv]
 environments = [

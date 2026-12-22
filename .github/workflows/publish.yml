@@ -1,0 +1,24 @@
+name: Publish to PyPI
+
+# Runs when a GitHub Release is published. Uses PyPI trusted publishing: no token.
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Check that the tag matches the package version
+        run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
+      - name: Build
+        run: uv build
+      - name: Smoke test the wheel
+        run: uvx --python 3.12 --from dist/*.whl surveyer --help
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="figures/surveyer_logo.png" alt="Surveyer logo" width="300"/>
+  <img src="https://raw.githubusercontent.com/IsmailHatim/Surveyer/main/figures/surveyer_logo.png" alt="Surveyer logo" width="300"/>
 </div>
 
 <br>
@@ -15,7 +15,7 @@
 </p>
 
 <div align="center">
-  <img src="figures/demo.gif" alt="Surveyer terminal dashboard demo" width="850"/>
+  <img src="https://raw.githubusercontent.com/IsmailHatim/Surveyer/main/figures/demo.gif" alt="Surveyer terminal dashboard demo" width="850"/>
   <p><em>The built-in terminal dashboard: pick a config, tweak it, run the pipeline live.</em></p>
 </div>
 
@@ -38,14 +38,23 @@ A glimpse of the `papers` sheet:
 | Federated Learning with Non-IID Data | Yue Zhao et al. | 2018 | 10.48550/arxiv.1806.00582 | openalex; dblp |
 | Adaptive Federated Learning in Resource Constrained Edge | Shiqiang Wang et al. | 2019 | 10.1109/jsac.2019.2904348 | semantic_scholar; snowball:backward |
 
-**How comprehensive is the search?** In a [worked example](examples/federated-learning-survey/)
+**How comprehensive is the search?** In a [worked example](https://github.com/IsmailHatim/Surveyer/tree/main/examples/federated-learning-survey/)
 reproducing a published federated-learning survey, Surveyer's multi-source search +
 citation snowballing recovered **90% (64/71) of the survey's referenced papers** —
 89% even after excluding the must-cite seeds. See
-[`examples/federated-learning-survey/`](examples/federated-learning-survey/) for the
+[`examples/federated-learning-survey/`](https://github.com/IsmailHatim/Surveyer/tree/main/examples/federated-learning-survey/) for the
 config, the gold set, and the full method.
 
 ## Install
+
+```bash
+pip install "surveyer[tui]"      # or: uv tool install --python 3.12 "surveyer[tui]"
+```
+
+Extras: `tui` (dashboard), `ollama` (local LLM scoring), `scholar` (Google Scholar).
+Then run `surveyer` directly instead of `uv run surveyer`.
+
+From a clone of the repository:
 
 ```bash
 uv sync
@@ -315,7 +324,7 @@ older foundational papers are often the point.
 
 ### Worked examples
 
-[`examples/federated-learning-survey/`](examples/federated-learning-survey/)
+[`examples/federated-learning-survey/`](https://github.com/IsmailHatim/Surveyer/tree/main/examples/federated-learning-survey/)
 reproduces a published survey (Yang et al. 2019, *Federated Machine Learning*) and
 measures **retrieval recall** against its reference list. Search across OpenAlex +
 Semantic Scholar + DBLP plus backward citation snowballing from 10 canonical
@@ -326,7 +335,7 @@ the number. (Retrieval recall measures what the search *surfaces*; the optional 
 relevance screen is a separate, deliberately selective precision step.)
 
 A second example,
-[`examples/dl-bioinformatics-survey/`](examples/dl-bioinformatics-survey/)
+[`examples/dl-bioinformatics-survey/`](https://github.com/IsmailHatim/Surveyer/tree/main/examples/dl-bioinformatics-survey/)
 (Li et al. 2019, *Recent Advances of Deep Learning in Bioinformatics and
 Computational Biology*), reproduces a harder, more interdisciplinary survey across
 OpenAlex + Semantic Scholar + PubMed with 7 canonical seeds: search alone finds
@@ -334,7 +343,7 @@ OpenAlex + Semantic Scholar + PubMed with 7 canonical seeds: search alone finds
 that to **83% (39/47)** — 82% excluding the seeds — over a 27,302-record pool.
 
 A third,
-[`examples/efficient-transformers-survey/`](examples/efficient-transformers-survey/)
+[`examples/efficient-transformers-survey/`](https://github.com/IsmailHatim/Surveyer/tree/main/examples/efficient-transformers-survey/)
 (Tay et al. 2020, *Efficient Transformers: A Survey*), reproduces a broad
 ML-systems survey across OpenAlex + Semantic Scholar + DBLP with 10 canonical
 seeds: **35% (30/85)** search-only, rising to **92% (78/85)** — 91% excluding the
@@ -400,4 +409,4 @@ diagram source) and logs a warning.
 
 ## License
 
-Released under the [MIT License](LICENSE) © 2026 Ismail Hatim.
+Released under the [MIT License](https://github.com/IsmailHatim/Surveyer/blob/main/LICENSE) © 2026 Ismail Hatim.
