@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 import structlog
 
 from surveyer.models import Record, SearchResult
-from surveyer.sources.base import HttpClient, coerce_int
+from surveyer.sources.base import FETCH_ERRORS, HttpClient, coerce_int
 
 log = structlog.get_logger()
 
@@ -120,10 +120,13 @@ class PubMedSource:
         self.year_min = year_min
         self.year_max = year_max
 
-    def _esearch(self, terms: str, max_results: int) -> tuple[list[str], int | None]:
-        """Collect PMIDs from esearch (paginating via retstart) and the match total."""
+    def _esearch(
+        self, terms: str, max_results: int
+    ) -> tuple[list[str], int | None, str | None]:
+        """Collect PMIDs from esearch (via retstart), the match total and any error."""
         ids: list[str] = []
         api_total: int | None = None
+        error: str | None = None
         retstart = 0
         while len(ids) < max_results:
             retmax = min(max_results - len(ids), PAGE_SIZE)
@@ -141,7 +144,13 @@ class PubMedSource:
                     params["mindate"] = self.year_min
                 if self.year_max:
                     params["maxdate"] = self.year_max
-            raw = self.client.get_json(ESEARCH, params=params)
+            try:
+                raw = self.client.get_json(ESEARCH, params=params)
+            except FETCH_ERRORS as exc:
+                if not ids:
+                    raise
+                error = str(exc)  # keep the ids already collected
+                break
             result = raw.get("esearchresult", {})
             if api_total is None:
                 api_total = coerce_int(result.get("count"))
@@ -150,11 +159,11 @@ class PubMedSource:
             if len(batch) < retmax:
                 break
             retstart += retmax
-        return ids[:max_results], api_total
+        return ids[:max_results], api_total, error
 
     def search(self, terms: str, *, max_results: int) -> SearchResult:
         """Search PubMed via esearch then efetch, returning records and API total."""
-        ids, api_total = self._esearch(terms, max_results)
+        ids, api_total, error = self._esearch(terms, max_results)
         out: list[Record] = []
         for start in range(0, len(ids), BATCH_SIZE):
             chunk = ids[start : start + BATCH_SIZE]
@@ -165,7 +174,13 @@ class PubMedSource:
                 "retmode": "xml",
                 **make_pubmed_params(),
             }
-            xml_text = self.client.get_text(EFETCH, params=params)
-            if xml_text:
-                out.extend(parse_pubmed(xml_text))
-        return SearchResult(records=out[:max_results], api_total=api_total)
+            try:
+                xml_text = self.client.get_text(EFETCH, params=params)
+                if xml_text:
+                    out.extend(parse_pubmed(xml_text))
+            except (*FETCH_ERRORS, ET.ParseError) as exc:
+                if not out:
+                    raise
+                error = str(exc)  # keep the batches already fetched
+                break
+        return SearchResult(records=out[:max_results], api_total=api_total, error=error)

@@ -28,6 +28,7 @@ TOGGLEABLE_SOURCES = (
     "openalex",
     "semantic_scholar",
     "pubmed",
+    "arxiv",
     "google_scholar",
 )
 

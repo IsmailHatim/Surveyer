@@ -23,9 +23,13 @@ class Record(msgspec.Struct, kw_only=True):
     llm_reason: str | None = None
     exclusion_reason: str | None = None
     keyword_note: str | None = None  # advisory lexical match note (soft gate)
-    screening_status: str | None = None  # "include" | "borderline" | "exclude"
+    screening_status: str | None = (
+        None  # "include" | "borderline" | "exclude" | "unscreened"
+    )
     concept_verdicts: dict[str, str] = {}
     dblp_key: str | None = None
+    openalex_id: str | None = None  # bare OpenAlex work id, e.g. "W123"
+    seed_links: int | None = None  # snowball: how many seeds cite / are cited by it
     bibtex: str | None = None
     bibtex_source: str | None = None
 
@@ -35,6 +39,7 @@ class SearchResult(msgspec.Struct, kw_only=True):
 
     records: list[Record]
     api_total: int | None = None
+    error: str | None = None  # set when a later page failed and records are partial
 
 
 class QueryRetrieval(msgspec.Struct, kw_only=True):
@@ -45,6 +50,8 @@ class QueryRetrieval(msgspec.Struct, kw_only=True):
     requested: int
     retrieved: int
     api_total: int | None = None
+    outside_years: int = 0  # retrieved, then dropped by year_min/year_max
+    error: str | None = None  # set when the query stopped early on an error
 
 
 class SourceCount(msgspec.Struct, kw_only=True):
@@ -66,6 +73,7 @@ class SnowballLedger(msgspec.Struct, kw_only=True):
     excluded_keyword: int = 0
     excluded_keyword_reasons: dict[str, int] = {}
     excluded_llm: int = 0
+    not_screened: int = 0  # left unscored by the stopping rule
     included: int = 0
     retrieval: list[QueryRetrieval] = []
 
@@ -88,6 +96,7 @@ class Ledger(msgspec.Struct, kw_only=True):
     excluded_keyword: int = 0
     excluded_keyword_reasons: dict[str, int] = {}
     excluded_llm: int = 0
+    not_screened: int = 0  # left unscored by the stopping rule
     borderline: int = 0
     included: int = 0
     failed_sources: list[str] = []

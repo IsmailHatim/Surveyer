@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -34,6 +35,34 @@ def _parse_retry_after(value: str) -> float | None:
     return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
 
+# A Retry-After beyond this is a spent quota, not a burst limit: retrying is futile.
+QUOTA_RETRY_AFTER = 600.0
+
+# What a source may raise mid-pagination (HTTP failure, exhausted retries, bad JSON).
+FETCH_ERRORS = (httpx.HTTPError, RuntimeError, ValueError)
+
+
+class BlockedError(httpx.HTTPError):
+    """The site answered with a web page (typically a bot check), not with data."""
+
+
+def _reject_html(resp: httpx.Response) -> None:
+    """Raise when a page came back where data was expected, so it's never cached."""
+    if resp.headers.get("content-type", "").lower().startswith("text/html"):
+        raise BlockedError(
+            f"{resp.url.host} returned a web page instead of data "
+            f"(HTTP {resp.status_code}, probably an anti-bot check)"
+        )
+
+
+def _quota_exhausted(resp: httpx.Response) -> bool:
+    """True when a 429 asks to wait so long that a daily quota must be spent."""
+    if resp.status_code != 429:
+        return False
+    seconds = _parse_retry_after(resp.headers.get("Retry-After", ""))
+    return seconds is not None and seconds > QUOTA_RETRY_AFTER
+
+
 def dequote_terms(terms: str) -> str:
     """Strip double-quote phrase grouping for APIs without a phrase operator."""
     return " ".join(terms.replace('"', " ").split())
@@ -48,6 +77,13 @@ def coerce_int(value: object) -> int | None:
         return int(v)
     except (TypeError, ValueError):
         return None
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write via a temp file so an interrupted run can't leave a truncated cache."""
+    tmp = path.with_name(f"{path.name}.{threading.get_ident()}.tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 class Source(Protocol):
@@ -137,14 +173,15 @@ class HttpClient:
                 log.warning(
                     "http.retry", url=url, status=resp.status_code, attempt=attempt
                 )
-                if attempt < self.max_retries:
+                if attempt < self.max_retries and not _quota_exhausted(resp):
                     time.sleep(
                         self._retry_wait(attempt, resp.headers.get("Retry-After"))
                     )
                     continue
             resp.raise_for_status()
+            _reject_html(resp)
             data = resp.json()
-            cache.write_text(json.dumps(data))
+            write_atomic(cache, json.dumps(data))
             return data
         raise RuntimeError(f"GET failed after {self.max_retries} attempts: {url}")
 
@@ -182,13 +219,14 @@ class HttpClient:
                 log.warning(
                     "http.retry", url=url, status=resp.status_code, attempt=attempt
                 )
-                if attempt < self.max_retries:
+                if attempt < self.max_retries and not _quota_exhausted(resp):
                     time.sleep(
                         self._retry_wait(attempt, resp.headers.get("Retry-After"))
                     )
                     continue
             resp.raise_for_status()
-            cache.write_text(resp.text)
+            _reject_html(resp)
+            write_atomic(cache, resp.text)
             return resp.text or None
         raise RuntimeError(f"GET failed after {self.max_retries} attempts: {url}")
 

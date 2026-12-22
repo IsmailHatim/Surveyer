@@ -19,12 +19,20 @@ VALID_SOURCES = {
     "semantic_scholar",
     "google_scholar",
     "pubmed",
+    "arxiv",
     "agent",
 }
 
 VALID_LLM_PROVIDERS = {"openai", "ollama"}
 
 VALID_EXPORT_FORMATS = {"xlsx", "csv"}
+
+VALID_S2_MODES = {"auto", "relevance", "bulk"}
+
+IMPORT_SUFFIXES = {".ris", ".bib"}
+
+# Semantic Scholar's relevance endpoint stops here; "auto" switches to bulk beyond.
+S2_RELEVANCE_CAP = 1000
 
 VALID_SNOWBALL_DIRECTIONS = {"backward", "forward", "both"}
 
@@ -77,6 +85,19 @@ def expand_concepts(concepts: dict[str, list[str]] | None) -> list[Query]:
     return queries
 
 
+def boolean_query(concepts: dict[str, list[str]]) -> str:
+    """One `(a | "b c") + (d | e)` query equivalent to the concept cross-product."""
+    blocks = []
+    for synonyms in concepts.values():
+        # Quote anything but a bare word, so `-` can't be read as NOT.
+        terms = [
+            s if s.isalnum() or s.startswith('"') else f'"{s}"'
+            for s in (syn.strip() for syn in synonyms)
+        ]
+        blocks.append(f"({' | '.join(terms)})")
+    return " + ".join(blocks)
+
+
 class SearchConfig(msgspec.Struct, kw_only=True):
     """Search configuration."""
 
@@ -86,6 +107,7 @@ class SearchConfig(msgspec.Struct, kw_only=True):
     year_min: int | None = None
     year_max: int | None = None
     max_results_per_query: int = 200
+    semantic_scholar_mode: str = "auto"  # "auto" | "relevance" | "bulk"
 
     def resolved_queries(self) -> list[Query]:
         """Explicit queries plus the concept cross-product."""
@@ -100,12 +122,34 @@ class SearchConfig(msgspec.Struct, kw_only=True):
         deduped = [q for q in generated if q.terms not in explicit_terms]
         return list(self.queries) + deduped
 
+    def boolean_queries(self) -> list[Query]:
+        """Explicit queries plus one boolean query covering every concept."""
+        if not self.concepts:
+            return list(self.queries)
+        combined = Query(label="concepts_boolean", terms=boolean_query(self.concepts))
+        return [*self.queries, combined]
+
+    def use_s2_bulk(self) -> bool:
+        """Whether Semantic Scholar should use its boolean bulk endpoint."""
+        if self.semantic_scholar_mode == "auto":
+            return self.max_results_per_query > S2_RELEVANCE_CAP
+        return self.semantic_scholar_mode == "bulk"
+
+    def in_year_range(self, year: int | None) -> bool:
+        """True when year satisfies the configured bounds; unknown years pass."""
+        if year is None:
+            return True
+        if self.year_min is not None and year < self.year_min:
+            return False
+        return self.year_max is None or year <= self.year_max
+
 
 class KeywordConfig(msgspec.Struct, kw_only=True):
     """Keyword configuration."""
 
     include: list[str] = []
     exclude: list[str] = []
+    exclude_papers: list[str] = []  # DOIs or exact titles that must never be kept
 
 
 class LLMConfig(msgspec.Struct, kw_only=True):
@@ -118,6 +162,9 @@ class LLMConfig(msgspec.Struct, kw_only=True):
     threshold: float = 0.5
     review_margin: float = 0.0
     survey_abstract: str = ""
+    workers: int = 4  # concurrent scoring requests
+    stop_after: int = 0  # stop after N irrelevant papers in a row; 0 = score all
+    stop_min_fraction: float = 0.25  # always score at least this share first
 
 
 class FilterConfig(msgspec.Struct, kw_only=True):
@@ -142,12 +189,19 @@ class SnowballConfig(msgspec.Struct, kw_only=True):
     enabled: bool = False
     direction: str = "both"  # "backward" | "forward" | "both"
     max_results_per_seed: int = 200  # cap per seed per direction
+    max_candidates: int = 0  # cap on pooled references, most-linked first; 0 = none
 
 
 class SeedConfig(msgspec.Struct, kw_only=True):
     """Must-cite injection: ids pinned into the corpus and used as snowball seeds."""
 
     ids: list[str] = []
+
+
+class ImportConfig(msgspec.Struct, kw_only=True):
+    """Database exports (.ris/.bib) merged into the fetched records."""
+
+    files: list[str] = []
 
 
 class ExtendConfig(msgspec.Struct, kw_only=True):
@@ -166,6 +220,7 @@ class SurveyConfig(msgspec.Struct, kw_only=True):
     extend: ExtendConfig | None = None
     snowball: SnowballConfig | None = None
     seed: SeedConfig | None = None
+    imports: ImportConfig | None = msgspec.field(default=None, name="import")
 
 
 def disable_filters(cfg: SurveyConfig) -> None:
@@ -205,6 +260,12 @@ def load_config(path: str | Path) -> SurveyConfig:
         raise ValueError(
             f"dedup.title_threshold must be between 0 and 100, "
             f"got {cfg.dedup.title_threshold}"
+        )
+    if cfg.search.semantic_scholar_mode not in VALID_S2_MODES:
+        raise ValueError(
+            f"search.semantic_scholar_mode must be one of "
+            f"{', '.join(sorted(VALID_S2_MODES))}, "
+            f"got {cfg.search.semantic_scholar_mode!r}"
         )
     if cfg.search.max_results_per_query <= 0:
         raise ValueError(
@@ -278,6 +339,21 @@ def load_config(path: str | Path) -> SurveyConfig:
                 "snowball.max_results_per_seed must be a positive integer, "
                 f"got {cfg.snowball.max_results_per_seed}"
             )
+        if cfg.snowball.max_candidates < 0:
+            raise ValueError(
+                "snowball.max_candidates must be 0 (no cap) or positive, "
+                f"got {cfg.snowball.max_candidates}"
+            )
+    if cfg.imports is not None:
+        for name in cfg.imports.files:
+            path = Path(name)
+            if path.suffix.lower() not in IMPORT_SUFFIXES:
+                raise ValueError(f"import.files must be .ris or .bib files: {name}")
+            if not path.is_file():
+                raise ValueError(f"import file not found: {name}")
+        names = [Path(n).name for n in cfg.imports.files]
+        if len(set(names)) != len(names):
+            raise ValueError("import.files must have distinct file names")
     if cfg.seed is not None:
         for raw_id in cfg.seed.ids:
             if not raw_id.strip():
@@ -291,6 +367,20 @@ def load_config(path: str | Path) -> SurveyConfig:
         raise ValueError(
             "filter.llm.review_margin must be between 0 and 1, "
             f"got {cfg.filter.llm.review_margin}"
+        )
+    if not 1 <= cfg.filter.llm.workers <= 64:
+        raise ValueError(
+            f"filter.llm.workers must be between 1 and 64, got {cfg.filter.llm.workers}"
+        )
+    if cfg.filter.llm.stop_after < 0:
+        raise ValueError(
+            "filter.llm.stop_after must be 0 (off) or positive, "
+            f"got {cfg.filter.llm.stop_after}"
+        )
+    if not 0.0 <= cfg.filter.llm.stop_min_fraction <= 1.0:
+        raise ValueError(
+            "filter.llm.stop_min_fraction must be between 0 and 1, "
+            f"got {cfg.filter.llm.stop_min_fraction}"
         )
     if cfg.filter.llm.provider not in VALID_LLM_PROVIDERS:
         raise ValueError(

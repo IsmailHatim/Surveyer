@@ -14,10 +14,11 @@ from surveyer.cancel import check_cancelled
 from surveyer.config import Query, SearchConfig
 from surveyer.models import QueryRetrieval, Record, SearchResult
 from surveyer.sources.agent import AgentSource
+from surveyer.sources.arxiv import ArxivSource
 from surveyer.sources.base import HttpClient, Source
 from surveyer.sources.dblp import DblpSource
 from surveyer.sources.google_scholar import GoogleScholarSource
-from surveyer.sources.openalex import OpenAlexSource
+from surveyer.sources.openalex import OpenAlexSource, build_openalex_client
 from surveyer.sources.pubmed import PubMedSource
 from surveyer.sources.semantic_scholar import SemanticScholarSource, make_headers
 
@@ -42,21 +43,16 @@ def build_registry(
     for name in search.sources:
         if name == "dblp":
             registry[name] = DblpSource(
-                # DBLP throttles hard and signals it inconsistently (500/429/
-                # dropped connections, often with no Retry-After), so we space
-                # requests out and retry patiently.
+                # DBLP allows 2 requests/s to apps that identify themselves.
                 HttpClient(
                     cache_dir=cache / "dblp",
-                    min_interval=2.0,
-                    max_retries=6,
+                    min_interval=0.6,
                     refresh=refresh,
                 )
             )
         elif name == "openalex":
             registry[name] = OpenAlexSource(
-                HttpClient(
-                    cache_dir=cache / "openalex", min_interval=0.2, refresh=refresh
-                ),
+                build_openalex_client(cache, refresh=refresh),
                 year_min=search.year_min,
                 year_max=search.year_max,
             )
@@ -72,7 +68,10 @@ def build_registry(
                     min_interval=1.1,
                     headers=headers,
                     refresh=refresh,
-                )
+                ),
+                year_min=search.year_min,
+                year_max=search.year_max,
+                bulk=search.use_s2_bulk(),
             )
         elif name == "google_scholar":
             registry[name] = GoogleScholarSource()
@@ -89,6 +88,15 @@ def build_registry(
                 year_min=search.year_min,
                 year_max=search.year_max,
             )
+        elif name == "arxiv":
+            registry[name] = ArxivSource(
+                # arXiv's terms ask for at most one request every 3 seconds.
+                HttpClient(
+                    cache_dir=cache / "arxiv", min_interval=3.0, refresh=refresh
+                ),
+                year_min=search.year_min,
+                year_max=search.year_max,
+            )
         elif name == "agent":
             registry[name] = AgentSource()
         else:
@@ -100,10 +108,11 @@ def _fetch_one_source(
     name: str,
     source: Source,
     queries: list[Query],
-    max_results: int,
+    search: SearchConfig,
     cancel: threading.Event | None,
 ) -> tuple[list[Record], list[QueryRetrieval], bool]:
     """Run all queries for a single source. Returns (records, retrieval, had_error)."""
+    max_results = search.max_results_per_query
     out: list[Record] = []
     retrieval: list[QueryRetrieval] = []
     had_error = False
@@ -115,7 +124,17 @@ def _fetch_one_source(
             log.warning("source.failed", source=name, query=query.label, error=str(exc))
             had_error = True
             continue
-        hits = result.records
+        if result.error:
+            log.warning(
+                "source.partial",
+                source=name,
+                query=query.label,
+                retrieved=len(result.records),
+                error=result.error,
+            )
+            had_error = True
+        # Not every API filters by year, so enforce the bounds here for all of them.
+        hits = [r for r in result.records if search.in_year_range(r.year)]
         for r in hits:
             r.sources = [name]
             r.query_labels = [query.label]
@@ -125,8 +144,10 @@ def _fetch_one_source(
                 source=name,
                 query_label=query.label,
                 requested=max_results,
-                retrieved=len(hits),
+                retrieved=len(result.records),
                 api_total=result.api_total,
+                outside_years=len(result.records) - len(hits),
+                error=result.error,
             )
         )
         log.info(
@@ -154,6 +175,7 @@ def fetch_all(
     if not registry:
         return FetchResult(records, counts, retrieval, failed)
     queries = search.resolved_queries()
+    boolean_queries = search.boolean_queries()
 
     with ThreadPoolExecutor(max_workers=len(registry)) as pool:
         futures = {
@@ -161,8 +183,10 @@ def fetch_all(
                 _fetch_one_source,
                 name,
                 source,
-                queries,
-                search.max_results_per_query,
+                boolean_queries
+                if getattr(source, "boolean_concepts", False)
+                else queries,
+                search,
                 cancel,
             )
             for name, source in registry.items()

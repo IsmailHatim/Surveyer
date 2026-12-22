@@ -105,30 +105,32 @@ def test_openalex_search_returns_api_total(tmp_path):
     assert [r.title for r in result.records] == ["W"]
 
 
-def test_openalex_source_sends_mailto_when_env_set(tmp_path, monkeypatch):
-    """When OPENALEX_MAILTO is set, the mailto param must appear in every request."""
-    monkeypatch.setenv("OPENALEX_MAILTO", "test@example.com")
-    seen_mailto: list[str] = []
+def test_openalex_key_is_sent_as_header_and_kept_out_of_the_cache_key(
+    tmp_path, monkeypatch
+):
+    from surveyer.sources.openalex import build_openalex_client
 
+    monkeypatch.setenv("OPENALEX_API_KEY", "k1")
+    client = build_openalex_client(tmp_path)
+    assert client._client.headers["Authorization"] == "Bearer k1"
+    monkeypatch.delenv("OPENALEX_API_KEY")
+    anonymous = build_openalex_client(tmp_path)
+    assert "Authorization" not in anonymous._client.headers
+    assert client._cache_path("u", {}) == anonymous._cache_path("u", {})
+
+
+def test_openalex_keeps_earlier_pages_when_a_later_one_fails(tmp_path):
     def handler(request: httpx.Request) -> httpx.Response:
-        seen_mailto.append(request.url.params.get("mailto", ""))
-        return httpx.Response(200, json={"meta": {"count": 1}, "results": [{"title": "W"}]})
+        if request.url.params["page"] == "3":
+            return httpx.Response(500)
+        return httpx.Response(
+            200,
+            json={"meta": {"count": 900}, "results": [{"title": "t"}] * 200},
+        )
 
-    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
-    OpenAlexSource(client).search("x", max_results=10)
-    assert all(m == "test@example.com" for m in seen_mailto)
-    assert len(seen_mailto) >= 1
-
-
-def test_openalex_source_no_mailto_when_env_unset(tmp_path, monkeypatch):
-    """When OPENALEX_MAILTO is unset, no mailto param is sent."""
-    monkeypatch.delenv("OPENALEX_MAILTO", raising=False)
-    seen_params: list[dict] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_params.append(dict(request.url.params))
-        return httpx.Response(200, json={"meta": {"count": 1}, "results": [{"title": "W"}]})
-
-    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
-    OpenAlexSource(client).search("x", max_results=10)
-    assert all("mailto" not in p for p in seen_params)
+    client = HttpClient(
+        cache_dir=tmp_path, transport=httpx.MockTransport(handler), max_retries=1
+    )
+    result = OpenAlexSource(client).search("x", max_results=600)
+    assert len(result.records) == 400
+    assert result.error and result.api_total == 900

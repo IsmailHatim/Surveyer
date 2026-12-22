@@ -1,18 +1,19 @@
-"""DBLP source adapter. API: https://dblp.org/search/publ/api."""
+"""DBLP source adapter. API: https://api.dblp.org/v1/search/publ/api."""
 
 from __future__ import annotations
 
-import httpx
-import structlog
+import html
 
 from surveyer.models import Record, SearchResult
-from surveyer.sources.base import HttpClient, coerce_int, dequote_terms
+from surveyer.sources.base import FETCH_ERRORS, HttpClient, coerce_int, dequote_terms
 
-log = structlog.get_logger()
-
-API = "https://dblp.org/search/publ/api"
-# Official DBLP mirror with identical content.
-MIRROR_API = "https://dblp.uni-trier.de/search/publ/api"
+# The server DBLP dedicates to scripts; dblp.org itself only answers browsers.
+API_ROOT = "https://api.dblp.org/v1"
+API = f"{API_ROOT}/search/publ/api"
+# Identifying the app lifts the anonymous limit of 600 requests per day.
+APP_PARAMS = {"app": "surveyer_1.1"}
+# DBLP returns at most 1000 hits per request; `f` offsets into the rest.
+PAGE_SIZE = 1000
 
 
 def _as_list(value) -> list:
@@ -42,7 +43,7 @@ def parse_dblp(raw: dict) -> list[Record]:
         year = info.get("year")
         out.append(
             Record(
-                title=info.get("title", "").rstrip(". "),
+                title=html.unescape(info.get("title", "")).rstrip(". "),
                 doi=info.get("doi"),
                 authors=authors,
                 year=int(year) if year else None,
@@ -62,22 +63,37 @@ class DblpSource:
     def __init__(self, client: HttpClient) -> None:
         """Initialise the DBLP source with the given HTTP client."""
         self.client = client
-        self.api = API
 
     def search(self, terms: str, *, max_results: int) -> SearchResult:
-        """Search DBLP and return records + API total, falling back to the mirror."""
-        # DBLP has no phrase operator; drop phrase quotes to prefix-AND matching.
-        params = {"q": dequote_terms(terms), "format": "json", "h": max_results}
-        try:
-            raw = self.client.get_json(self.api, params=params)
-        except (httpx.HTTPError, RuntimeError):
-            if self.api == MIRROR_API:
-                raise  # the mirror failed too
-            log.warning("dblp.primary_failed", fallback=MIRROR_API)
-            # Sticky: dblp.org is rate-limiting us
-            self.api = MIRROR_API
-            raw = self.client.get_json(self.api, params=params)
-        api_total = coerce_int(
-            ((raw.get("result") or {}).get("hits") or {}).get("@total")
-        )
-        return SearchResult(records=parse_dblp(raw), api_total=api_total)
+        """Search DBLP, paginating until max_results, with the API total."""
+        out: list[Record] = []
+        api_total: int | None = None
+        error: str | None = None
+        offset = 0
+        while len(out) < max_results:
+            size = min(max_results - len(out), PAGE_SIZE)
+            # No phrase operator: drop phrase quotes to prefix-AND matching.
+            params: dict = {
+                "q": dequote_terms(terms),
+                "format": "json",
+                "h": size,
+                **APP_PARAMS,
+            }
+            if offset:
+                params["f"] = offset
+            try:
+                raw = self.client.get_json(API, params=params)
+            except FETCH_ERRORS as exc:
+                if not out:
+                    raise
+                error = str(exc)  # keep the pages already fetched
+                break
+            if api_total is None:
+                hits = (raw.get("result") or {}).get("hits") or {}
+                api_total = coerce_int(hits.get("@total"))
+            batch = parse_dblp(raw)
+            out.extend(batch)
+            if len(batch) < size:
+                break
+            offset += size
+        return SearchResult(records=out[:max_results], api_total=api_total, error=error)

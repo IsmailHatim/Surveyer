@@ -8,48 +8,21 @@ from surveyer.sources.base import HttpClient
 from surveyer.sources.dblp import DblpSource, parse_dblp
 
 _HIT = {
-    "result": {"hits": {"hit": [{"info": {"title": "Mirror paper", "year": "2024"}}]}}
+    "result": {"hits": {"hit": [{"info": {"title": "A paper", "year": "2024"}}]}}
 }
 
 
-def test_dblp_search_falls_back_to_mirror_and_sticks(tmp_path):
-    # dblp.org rate-limits by IP and starts dropping connections
-    calls = {"primary": 0, "mirror": 0}
+def test_dblp_uses_the_script_server_and_identifies_itself(tmp_path):
+    seen: list[httpx.URL] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "dblp.org":
-            calls["primary"] += 1
-            raise httpx.ConnectError("reset", request=request)
-        calls["mirror"] += 1
-        return httpx.Response(200, json=_HIT)
-
-    client = HttpClient(
-        cache_dir=tmp_path,
-        transport=httpx.MockTransport(handler),
-        max_retries=2,
-        backoff=0.0,
-    )
-    source = DblpSource(client)
-
-    first = source.search("q1", max_results=10)
-    assert [r.title for r in first.records] == ["Mirror paper"]
-    assert calls["primary"] == 2  # retries exhausted once, then switched
-
-    source.search("q2", max_results=10)
-    assert calls["primary"] == 2  # sticky: second query goes straight to mirror
-    assert calls["mirror"] == 2
-
-
-def test_dblp_search_uses_primary_when_healthy(tmp_path):
-    hosts: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        hosts.append(request.url.host)
+        seen.append(request.url)
         return httpx.Response(200, json=_HIT)
 
     client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
     DblpSource(client).search("q", max_results=10)
-    assert hosts == ["dblp.org"]
+    assert (seen[0].host, seen[0].path) == ("api.dblp.org", "/v1/search/publ/api")
+    assert seen[0].params["app"].startswith("surveyer_")
 
 
 def test_dblp_search_dequotes_phrase_terms(tmp_path):
@@ -169,3 +142,18 @@ def test_parse_dblp_venue_none():
     raw = _make_raw(None)
     [rec] = parse_dblp(raw)
     assert rec.venue is None
+
+
+def test_dblp_paginates_past_1000_and_unescapes_titles(tmp_path):
+    def handler(request):
+        size, start = (int(request.url.params.get(k, 0)) for k in ("h", "f"))
+        hits = [
+            {"info": {"title": "Q&amp;A."}} for _ in range(min(size, 1200 - start))
+        ]
+        body = {"result": {"hits": {"@total": "1200", "hit": hits}}}
+        return httpx.Response(200, json=body)
+
+    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
+    result = DblpSource(client).search("x", max_results=1500)
+    assert len(result.records) == 1200
+    assert result.records[0].title == "Q&A"

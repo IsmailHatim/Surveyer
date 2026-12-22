@@ -129,3 +129,55 @@ def test_s2_search_returns_api_total(tmp_path):
     result = SemanticScholarSource(client).search("x", max_results=10)
     assert result.api_total == 312
     assert [r.title for r in result.records] == ["P"]
+
+
+def _s2(tmp_path, handler, **kwargs):
+    client = HttpClient(
+        cache_dir=tmp_path, transport=httpx.MockTransport(handler), max_retries=1
+    )
+    return SemanticScholarSource(client, **kwargs)
+
+
+def test_year_bounds_are_sent(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.params.get("year"))
+        return httpx.Response(200, json={"total": 0, "data": []})
+
+    _s2(tmp_path, handler, year_min=2018, year_max=2020).search("a", max_results=5)
+    _s2(tmp_path, handler, year_min=2018).search("b", max_results=5)
+    _s2(tmp_path, handler).search("c", max_results=5)
+    assert seen == ["2018-2020", "2018-", None]
+
+
+def test_relevance_search_never_asks_past_the_api_cap(tmp_path):
+    def handler(request):
+        offset, limit = (int(request.url.params[k]) for k in ("offset", "limit"))
+        if offset + limit > 1000:
+            return httpx.Response(400)
+        data = [{"title": str(i)} for i in range(limit)]
+        body = {"total": 9999, "data": data, "next": offset + limit}
+        return httpx.Response(200, json=body)
+
+    result = _s2(tmp_path, handler).search("a", max_results=1500)
+    assert len(result.records) == 1000
+    assert result.error is None and result.api_total == 9999
+
+
+def test_bulk_search_follows_tokens(tmp_path):
+    def handler(request):
+        assert request.url.path.endswith("/paper/search/bulk")
+        token = request.url.params.get("token")
+        page = {None: ("t1", 1000), "t1": ("t2", 1000), "t2": (None, 5)}[token]
+        data = [{"title": f"{token}-{i}"} for i in range(page[1])]
+        return httpx.Response(200, json={"total": 2005, "token": page[0], "data": data})
+
+    source = _s2(tmp_path, handler, bulk=True)
+    assert len(source.search("a", max_results=5000).records) == 2005
+    assert len(source.search("a", max_results=1500).records) == 1500
+
+
+def test_arxiv_only_paper_gets_its_arxiv_doi():
+    record = parse_s2({"data": [{"title": "T", "externalIds": {"ArXiv": "1706.03762"}}]})
+    assert record[0].doi == "10.48550/arXiv.1706.03762"

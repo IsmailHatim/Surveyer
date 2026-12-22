@@ -698,3 +698,39 @@ ids = ["10.1/a", "   "]
     )
     with pytest.raises(ValueError, match="seed.ids"):
         load_config(cfg_path)
+
+
+_BASE = """
+[project]
+name = "t"
+[search]
+sources = ["openalex"]
+queries = []
+"""
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ('semantic_scholar_mode = "fast"', "semantic_scholar_mode"),
+        ("[filter.llm]\nworkers = 0", "workers"),
+        ("[filter.llm]\nstop_after = -1", "stop_after"),
+        ("[filter.llm]\nstop_min_fraction = 2.0", "stop_min_fraction"),
+        ("[snowball]\nmax_candidates = -1", "max_candidates"),
+        ('[import]\nfiles = ["x.xml"]', ".ris or .bib"),
+        ('[import]\nfiles = ["missing.ris"]', "not found"),
+    ],
+)
+def test_new_settings_are_validated(tmp_path, extra, message):
+    path = tmp_path / "c.toml"
+    path.write_text(_BASE + extra)
+    with pytest.raises(ValueError, match=message):
+        load_config(path)
+
+
+def test_bulk_mode_is_automatic_past_the_relevance_cap(tmp_path):
+    path = tmp_path / "c.toml"
+    path.write_text(_BASE)
+    assert load_config(path).search.use_s2_bulk() is False
+    path.write_text(_BASE + "max_results_per_query = 1001")
+    assert load_config(path).search.use_s2_bulk() is True

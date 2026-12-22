@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
+
+import structlog
 
 from surveyer.models import Record, SearchResult
-from surveyer.sources.base import HttpClient, coerce_int
+from surveyer.sources.base import FETCH_ERRORS, HttpClient, coerce_int
+
+log = structlog.get_logger()
 
 API = "https://api.openalex.org/works"
 
@@ -14,12 +19,27 @@ API = "https://api.openalex.org/works"
 PAGE_SIZE = 200
 
 
-def _polite_params(params: dict) -> dict:
-    """Append OpenAlex polite-pool mailto from OPENALEX_MAILTO env, if set."""
-    email = os.environ.get("OPENALEX_MAILTO", "").strip()
-    if email:
-        return {**params, "mailto": email}
-    return params
+def openalex_headers() -> dict[str, str]:
+    """Auth header from OPENALEX_API_KEY (a header keeps the key out of cache keys)."""
+    key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def build_openalex_client(
+    cache_root: str | Path, *, refresh: bool = False
+) -> HttpClient:
+    """Build an OpenAlex HTTP client sharing the run's openalex cache dir."""
+    headers = openalex_headers()
+    log.info(
+        "openalex.auth",
+        api_key="present" if headers else "absent (small shared daily budget)",
+    )
+    return HttpClient(
+        cache_dir=Path(cache_root) / "openalex",
+        min_interval=0.2,
+        headers=headers,
+        refresh=refresh,
+    )
 
 
 def reconstruct_abstract(inverted: dict | None) -> str | None:
@@ -32,6 +52,11 @@ def reconstruct_abstract(inverted: dict | None) -> str | None:
             positions.append((i, word))
     positions.sort()
     return " ".join(word for _, word in positions)
+
+
+def bare_id(url: str | None) -> str | None:
+    """Strip the OpenAlex URL prefix from a work id, leaving e.g. 'W123'."""
+    return url.removeprefix("https://openalex.org/") if url else None
 
 
 def _strip_doi(doi: str | None) -> str | None:
@@ -58,6 +83,7 @@ def parse_openalex_work(w: dict) -> Record:
         abstract=reconstruct_abstract(w.get("abstract_inverted_index")),
         n_citations=w.get("cited_by_count"),
         url=w.get("doi"),
+        openalex_id=bare_id(w.get("id")),
     )
 
 
@@ -88,13 +114,20 @@ class OpenAlexSource:
 
         out: list[Record] = []
         api_total: int | None = None
+        error: str | None = None
         page = 1
         while len(out) < max_results:
             # Quotes are intentionally preserved for OpenAlex
             params: dict = {"search": terms, "per-page": per_page, "page": page}
             if filters:
                 params["filter"] = ",".join(filters)
-            raw = self.client.get_json(API, params=_polite_params(params))
+            try:
+                raw = self.client.get_json(API, params=params)
+            except FETCH_ERRORS as exc:
+                if not out:
+                    raise
+                error = str(exc)  # keep the pages already fetched
+                break
             if api_total is None:
                 api_total = coerce_int((raw.get("meta") or {}).get("count"))
             batch = parse_openalex(raw)
@@ -102,4 +135,4 @@ class OpenAlexSource:
             if len(batch) < per_page:
                 break
             page += 1
-        return SearchResult(records=out[:max_results], api_total=api_total)
+        return SearchResult(records=out[:max_results], api_total=api_total, error=error)

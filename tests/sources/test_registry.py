@@ -220,3 +220,39 @@ def test_fetch_all_records_api_total_per_query():
     result = fetch_all(search, {"t": TotalSource()})
     [qr] = result.retrieval
     assert (qr.requested, qr.retrieved, qr.api_total) == (25, 1, 999)
+
+
+def test_fetch_all_enforces_years_flags_partials_and_uses_boolean_queries():
+    from surveyer.config import SearchConfig
+    from surveyer.models import Record, SearchResult
+    from surveyer.sources import fetch_all
+
+    seen: dict[str, list[str]] = {"plain": [], "bool": []}
+
+    class Src:
+        def __init__(self, name, boolean):
+            self.name = name
+            self.boolean_concepts = boolean
+
+        def search(self, terms, *, max_results):
+            seen[self.name].append(terms)
+            years = (1999, 2020, None)
+            return SearchResult(
+                records=[Record(title=str(y), year=y) for y in years],
+                api_total=3,
+                error="page 2 failed" if self.name == "bool" else None,
+            )
+
+    search = SearchConfig(
+        sources=[],
+        queries=[],
+        concepts={"a": ["gnn", "graph net"], "b": ["multi-modal"]},
+        year_min=2010,
+    )
+    result = fetch_all(search, {"plain": Src("plain", False), "bool": Src("bool", True)})
+    assert len(seen["plain"]) == 2  # cross-product
+    assert seen["bool"] == ['(gnn | "graph net") + ("multi-modal")']
+    assert {r.year for r in result.records} == {2020, None}
+    assert result.failed == ["bool"]
+    row = result.retrieval[-1]
+    assert (row.retrieved, row.outside_years, row.error) == (3, 1, "page 2 failed")

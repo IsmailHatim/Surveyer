@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from surveyer.sources.base import HttpClient, dequote_terms
 
@@ -280,3 +281,18 @@ def test_retry_after_capped_at_max_backoff(tmp_path):
     client = HttpClient(cache_dir=tmp_path, max_backoff=60.0)
     assert client._retry_wait(1, retry_after="3600") == 60.0
     assert client._retry_wait(1, retry_after="5") == 5.0
+
+
+def test_spent_quota_429_fails_at_once(tmp_path, monkeypatch):
+    """A Retry-After of hours means the daily budget is gone: don't burn retries."""
+    calls = []
+    monkeypatch.setattr("surveyer.sources.base.time.sleep", lambda s: calls.append(s))
+
+    def handler(request):
+        calls.append("get")
+        return httpx.Response(429, headers={"Retry-After": "50000"})
+
+    client = HttpClient(cache_dir=tmp_path, transport=httpx.MockTransport(handler))
+    with pytest.raises(httpx.HTTPStatusError):
+        client.get_json("https://x.test", params={})
+    assert calls == ["get"]
